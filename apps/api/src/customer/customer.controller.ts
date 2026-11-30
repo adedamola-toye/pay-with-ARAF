@@ -109,17 +109,19 @@ export class CustomerController {
     return this.journey.submitEnhancedInfo(this.appId(req), body, req);
   }
 
+  /** The repayment account step: whether the merchant pre-filled an AltBank account number. */
   @Get('accounts')
   @Customer()
   accounts(@Ctx() req: AuthedRequest) {
-    return this.journey.listAccounts(this.appId(req), req);
+    return this.journey.accountStep(this.appId(req), req);
   }
 
-  @Post('accounts/select')
+  /** Confirm the customer's Alternative Bank account by name enquiry (no core-banking connection). */
+  @Post('accounts/verify')
   @HttpCode(200)
   @Customer()
-  selectAccount(@Body() body: unknown, @Ctx() req: AuthedRequest) {
-    return this.journey.selectAccount(this.appId(req), body, req);
+  verifyAccount(@Body() body: unknown, @Ctx() req: AuthedRequest) {
+    return this.journey.verifyAccountNumber(this.appId(req), body, req);
   }
 
   @Post('account-opening/start')
@@ -141,13 +143,6 @@ export class CustomerController {
   @Customer()
   incomeProfile(@Body() body: unknown, @Ctx() req: AuthedRequest) {
     return this.journey.setIncomeProfile(this.appId(req), body, req);
-  }
-
-  @Post('statements/altbank')
-  @HttpCode(200)
-  @Customer()
-  altbank(@Ctx() req: AuthedRequest) {
-    return this.statements.fromAltBank(this.appId(req), req);
   }
 
   @Post('statements/mono/session')

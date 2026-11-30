@@ -15,15 +15,8 @@ import { EligibilityService } from '../credit/eligibility.service';
 import { JourneyService } from './journey.service';
 import type { AuthedRequest } from '../auth/auth.guard';
 
-const normaliseName = (s: string) => s.toUpperCase().replace(/[^A-Z ]/g, '').split(/\s+/).filter(Boolean);
-
-/** Name-based ownership confidence between a statement holder and the verified customer. */
-export function ownershipConfidence(holder: string, first: string, last: string): 'HIGH' | 'MEDIUM' | 'MISMATCH' {
-  const h = new Set(normaliseName(holder));
-  const f = normaliseName(first).every((p) => h.has(p));
-  const l = normaliseName(last).every((p) => h.has(p));
-  return f && l ? 'HIGH' : f || l ? 'MEDIUM' : 'MISMATCH';
-}
+export { ownershipConfidence } from './ownership';
+import { ownershipConfidence } from './ownership';
 
 export interface PdfInspection {
   ok: boolean;
@@ -162,22 +155,6 @@ export class StatementsService {
   }
 
   // ---- Channel 1: AltBank ---------------------------------------------------------------
-
-  async fromAltBank(applicationId: string, req: AuthedRequest) {
-    const app = await this.requireStatementStage(applicationId);
-    if (!(await this.prisma.customerConsent.findFirst({ where: { applicationId, consentType: 'STATEMENT_ACCESS' } }))) {
-      await this.journey.recordConsents(applicationId, ['STATEMENT_ACCESS', 'THIRD_PARTY_ANALYSIS'], req);
-    }
-    const account = await this.prisma.customerAccount.findUniqueOrThrow({ where: { id: app.selectedAccountId! } });
-    const accountNumber = this.crypto.decrypt(account.accountNumberEncrypted, `acct:${account.customerId}`);
-    const months = this.months(app);
-    const req0 = requiredMonths(new Date(), months)[0];
-    const stmt = await this.providers.call(app.environment, 'ALTBANK', 'get_statement', this.callCtx(app, req), () =>
-      this.providers.for(app.environment).bankAccounts.getStatement(accountNumber, `${req0}-01`, new Date().toISOString().slice(0, 10), this.callCtx(app, req)),
-    );
-    await this.acceptTransactions(app, 'ALTBANK', stmt, `ALTBANK:${account.accountNumberMasked}`, account.id, req.actor, req.correlationId);
-    return this.journey.view(applicationId, req);
-  }
 
   // ---- Channel 2: Mono -----------------------------------------------------------------
 

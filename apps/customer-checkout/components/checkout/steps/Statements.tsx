@@ -9,7 +9,7 @@ import { ChoiceCard, ErrorNotice, LockIcon, StepCard, Why } from '../ui';
 import { IncomeProfileStep } from './Income';
 
 const MAX_BYTES = 5 * 1024 * 1024;
-type Channel = 'ALTBANK' | 'MONO' | 'PDF_UPLOAD';
+type Channel = 'MONO' | 'PDF_UPLOAD';
 
 const FAILURE_TEXT: Record<string, string> = {
   STATEMENT_COVERAGE_INSUFFICIENT: 'did not cover the full period we need',
@@ -32,7 +32,6 @@ export function StatementsStep() {
   const months = view.statement?.required_months ?? (view.income_profile === 'BUSINESS_OWNER' ? 12 : 6);
   const last = view.statement?.connections?.[0];
   const lastFailed = last && ['REJECTED', 'INSUFFICIENT', 'FAILED'].includes(last.status) ? last : null;
-  const newAccount = view.account?.source === 'NEWLY_OPENED';
   const alternatives = error instanceof ApiError && Array.isArray(error.details?.alternatives) ? (error.details!.alternatives as Channel[]) : [];
 
   const pick = (c: Channel) => {
@@ -95,36 +94,9 @@ export function StatementsStep() {
 
       <fieldset className="space-y-3">
         <legend className="mb-2 text-sm font-semibold text-fg">Choose how to share it</legend>
-        <ChoiceCard
-          name="channel"
-          value="ALTBANK"
-          checked={channel === 'ALTBANK'}
-          onChange={() => pick('ALTBANK')}
-          title="Use my Alternative Bank account"
-          badge={!newAccount ? <span className="rounded-sm bg-gold-soft px-1.5 py-0.5 text-2xs font-semibold text-gold-strong">Fastest</span> : undefined}
-          description={
-            view.account ? (
-              <>
-                Instant — we read {months} months of history from <span className="font-mono">{view.account.account_number}</span>.
-                {newAccount && ' New accounts usually don’t have enough history yet.'}
-              </>
-            ) : (
-              'Instant — we read your history directly.'
-            )
-          }
-        />
-        <ChoiceCard name="channel" value="MONO" checked={channel === 'MONO'} onChange={() => pick('MONO')} title="Connect another bank" description="Securely share read-only access via Mono. You approve it in your bank’s own flow." />
+        <ChoiceCard name="channel" value="MONO" checked={channel === 'MONO'} onChange={() => pick('MONO')} title="Connect your bank" description="Any Nigerian bank. Securely share read-only access via Mono — you approve it in your bank’s own flow." />
         <ChoiceCard name="channel" value="PDF_UPLOAD" checked={channel === 'PDF_UPLOAD'} onChange={() => pick('PDF_UPLOAD')} title="Upload a PDF statement" description="A statement downloaded from your bank’s app or website (not a scan or photo), up to 5 MB." />
       </fieldset>
-
-      {channel === 'ALTBANK' && (
-        <div className="space-y-3">
-          <ErrorNotice error={error} />
-          <Button size="lg" block loading={busy === 'altbank'} onClick={() => void run('altbank', () => api.post(`${base}/statements/altbank`))}>
-            Share my Alternative Bank statement and check affordability
-          </Button>
-        </div>
-      )}
 
       {channel === 'MONO' && (
         <div className="space-y-3">

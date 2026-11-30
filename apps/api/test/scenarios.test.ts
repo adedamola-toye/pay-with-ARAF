@@ -1,8 +1,9 @@
 import request from 'supertest';
+import { sandboxAccountNumber } from '@araf/integrations';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { renderSimplePdf } from '../src/common/pdf';
 import { createHarness, drain, staff, type Harness, type PortalAgent } from './harness';
-import { arafApprove, cart, linkBackupCard, createCheckout, latestOtp, onboardPartner, openCheckout, toOfferAccepted, verifyIdentity, type CustomerAgent, type OnboardedPartner } from './flows';
+import { arafApprove, cart, linkBackupCard, monoStatement, verifyAccount, createCheckout, latestOtp, onboardPartner, openCheckout, toOfferAccepted, verifyIdentity, type CustomerAgent, type OnboardedPartner } from './flows';
 
 /** Sandbox scenarios (spec §60) and security tests (spec §65) through the real HTTP APIs. */
 describe('Sandbox scenarios and security controls', () => {
@@ -22,9 +23,7 @@ describe('Sandbox scenarios and security controls', () => {
   }
 
   async function toStatement(c: CustomerAgent, profile: 'SALARY_EARNER' | 'BUSINESS_OWNER' = 'SALARY_EARNER') {
-    const accounts = await c.get('/accounts');
-    const eligible = accounts.body.accounts.find((x: { eligible: boolean }) => x.eligible);
-    await c.post('/accounts/select', { account_id: eligible.id });
+    await verifyAccount(c);
     await c.post('/income-profile', { income_profile: profile });
   }
 
@@ -126,7 +125,7 @@ describe('Sandbox scenarios and security controls', () => {
   it('11. missing salary month in a complete statement → decline', async () => {
     const { c, ref } = await start('22200000011', '1989-07-07');
     await toStatement(c);
-    await c.post('/statements/altbank');
+    await monoStatement(h, c);
     await drain(h, 1);
     await c.state();
     const app = await appOf(ref);
@@ -137,7 +136,7 @@ describe('Sandbox scenarios and security controls', () => {
   it('12. high existing obligations → no capacity → decline', async () => {
     const { c, ref } = await start('22200000012', '1984-03-19');
     await toStatement(c);
-    await c.post('/statements/altbank');
+    await monoStatement(h, c);
     await drain(h, 1);
     expect((await appOf(ref)).declineReasonCode).toBe('NO_REPAYMENT_CAPACITY');
   });
@@ -147,7 +146,7 @@ describe('Sandbox scenarios and security controls', () => {
     const c = await openCheckout(h, res.body.session_id);
     await verifyIdentity(h, c, '22200000013', '1996-05-05');
     await toStatement(c);
-    await c.post('/statements/altbank');
+    await monoStatement(h, c);
     await drain(h, 1);
     const st = await c.state();
     expect(st.state).toBe('ELIGIBLE');
@@ -171,7 +170,7 @@ describe('Sandbox scenarios and security controls', () => {
     await toStatement(c, 'BUSINESS_OWNER');
     const st0 = await c.state();
     expect(st0.statement.required_months).toBe(12);
-    await c.post('/statements/altbank');
+    await monoStatement(h, c);
     await drain(h, 1);
     const st = await c.state();
     expect(st.state, JSON.stringify(st)).toBe('ELIGIBLE');
@@ -199,7 +198,7 @@ describe('Sandbox scenarios and security controls', () => {
     const c = await openCheckout(h, res.body.session_id);
     await verifyIdentity(h, c, '22200000013', '1996-05-05');
     await toStatement(c);
-    await c.post('/statements/altbank');
+    await monoStatement(h, c);
     await drain(h, 1);
     const st = await c.state();
     expect(st.state).toBe('ELIGIBLE');
@@ -287,7 +286,7 @@ describe('Sandbox scenarios and security controls', () => {
     const c = await openCheckout(h, res.body.session_id);
     await verifyIdentity(h, c, '22200000001', '1990-04-12');
     await toStatement(c);
-    await c.post('/statements/altbank');
+    await monoStatement(h, c);
     await drain(h, 1);
     const o = (await c.get('/offers')).body;
     expect(o.annual_profit_rate_percent).toBe(20);
@@ -301,19 +300,19 @@ describe('Sandbox scenarios and security controls', () => {
     const { c, sessionId } = await start('22200000001', '1990-04-12');
     const summary = (await request(h.http).get(`/api/checkout/sessions/${sessionId}`)).body;
     expect(summary.embed_origins).toContain('http://localhost:3005'); // approved website may embed the checkout
-    const accounts = await c.get('/accounts');
-    const acct = accounts.body.accounts.find((x: { eligible: boolean }) => x.eligible);
-    const first = await c.post('/accounts/select', { account_id: acct.id }).set('Idempotency-Key', 'retry-key-000001');
+    await c.get('/accounts');
+    const acctNo = { account_number: sandboxAccountNumber('22200000001') };
+    const first = await c.post('/accounts/verify', acctNo).set('Idempotency-Key', 'retry-key-000001');
     expect(first.status, JSON.stringify(first.body)).toBe(200);
     // The response was "lost"; the browser retries with the SAME key → identical replayed result.
-    const replay = await c.post('/accounts/select', { account_id: acct.id }).set('Idempotency-Key', 'retry-key-000001');
+    const replay = await c.post('/accounts/verify', acctNo).set('Idempotency-Key', 'retry-key-000001');
     expect(replay.status).toBe(200);
     expect(replay.headers['idempotent-replayed']).toBe('true');
     expect(replay.body.state).toBe(first.body.state);
     // Re-using the key for a different request is refused.
-    expect((await c.post('/accounts/select', { account_id: '00000000-0000-0000-0000-000000000000' }).set('Idempotency-Key', 'retry-key-000001')).body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+    expect((await c.post('/accounts/verify', { account_number: '9800000009' }).set('Idempotency-Key', 'retry-key-000001')).body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
     // Without the key, a duplicate is still stopped by the state machine (defence in depth).
-    expect((await c.post('/accounts/select', { account_id: acct.id })).body.error.code).toBe('INVALID_STATE');
+    expect((await c.post('/accounts/verify', acctNo)).body.error.code).toBe('INVALID_STATE');
     await c.post('/cancel');
   });
 
@@ -404,15 +403,15 @@ describe('Sandbox scenarios and security controls', () => {
   it('uncertain salary classification → review, not decline', async () => {
     const { c, ref } = await start('22200000015', '1992-12-12');
     await toStatement(c);
-    await c.post('/statements/altbank');
+    await monoStatement(h, c);
     await drain(h, 1);
     expect((await appOf(ref)).status).toBe('AFFORDABILITY_REVIEW_REQUIRED');
   });
 
   it('2/8/29. new customer: account opening interrupted & resumed, then Mono statement', async () => {
     const { c, ref } = await start('22200000002', '1993-09-03');
-    const accts = await c.get('/accounts');
-    expect(accts.body.accounts).toHaveLength(0);
+    // No AltBank account yet: an account number from another bank's customer is not found here.
+    expect((await verifyAccount(c)).body.error.code).toBe('VALIDATION_FAILED');
     const ao = await c.post('/account-opening/start');
     const aoRef = ao.body.redirect_url.split('/').pop();
     // Customer leaves the account opening platform without finishing.
@@ -426,10 +425,7 @@ describe('Sandbox scenarios and security controls', () => {
     await request(h.http).post(`/api/sandbox/account-opening/${ref2}/complete`);
     expect((await appOf(ref)).status).toBe('ACCOUNT_VERIFIED'); // via the signed callback
     await c.post('/income-profile', { income_profile: 'SALARY_EARNER' });
-    // New account has no history → AltBank statement insufficient; alternatives offered.
-    const alt = await c.post('/statements/altbank');
-    expect(alt.body.error.code).toBe('STATEMENT_COVERAGE_INSUFFICIENT');
-    expect(alt.body.error.details.alternatives).toEqual(['MONO', 'PDF_UPLOAD']);
+    // Statements come from the customer's existing bank (any bank), via Mono or a PDF.
     const mono = await c.post('/statements/mono/session');
     const monoRef = mono.body.connect_url.split('/').pop();
     const auth = await request(h.http).post(`/api/sandbox/mono/${monoRef}/authorize`).send({ institution: 'Lagoon Bank (sandbox)', outcome: 'SUCCESS' });
@@ -688,12 +684,19 @@ describe('Sandbox scenarios and security controls', () => {
   // ---- Exposure concurrency ------------------------------------------------------------------
 
   it('28. concurrent applications cannot exceed the single obligor limit', async () => {
-    // Existing exposure ₦4.6m → ₦400k remains. Two ₦300k carts evaluated concurrently.
+    // ₦4.6m already financed through Pay with ARAF for this customer (no core banking: the limit counts Pay with
+    // ARAF's own exposure) → ₦400k remains. Two ₦300k carts evaluated concurrently.
+    const s0 = await start('22200000028', '1979-09-09', 300_000);
+    const prior = await appOf(s0.ref);
+    await h.prisma.exposureReservation.create({ data: { applicationId: prior.id, customerId: prior.customerId!, amountKobo: 460_000_000n, status: 'CONSUMED', expiresAt: new Date(Date.now() + 365 * 86_400_000) } });
     const s1 = await start('22200000028', '1979-09-09', 300_000);
     const s2 = await start('22200000028', '1979-09-09', 300_000);
     await toStatement(s1.c);
     await toStatement(s2.c);
-    await Promise.all([s1.c.post('/statements/altbank'), s2.c.post('/statements/altbank')]);
+    // Both statements are in before the worker evaluates them together (the sandbox Mono stand-in is not built for
+    // two simultaneous connections by the same person).
+    await monoStatement(h, s1.c);
+    await monoStatement(h, s2.c);
     await drain(h, 1);
     await Promise.all([s1.c.state(), s2.c.state()]);
     const apps = await Promise.all([appOf(s1.ref), appOf(s2.ref)]);
@@ -784,7 +787,7 @@ describe('Sandbox scenarios and security controls', () => {
     expect((await c.post('/documents/sign', { code: '123456' })).body.error.code).toBe('INVALID_STATE');
     expect((await c.post('/sale-contract/sign', { code: '123456' })).body.error.code).toBe('INVALID_STATE');
     expect((await c.post('/mandate/start')).body.error.code).toBe('INVALID_STATE');
-    expect((await c.post('/statements/altbank')).body.error.code).toBe('INVALID_STATE');
+    expect((await c.post('/statements/mono/session')).body.error.code).toBe('INVALID_STATE');
     const app = await appOf(res.body.application_reference);
     expect((await cad.post(`/api/admin/applications/${app.id}/booking`)).body.error.code).toBe('INVALID_STATE');
   });

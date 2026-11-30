@@ -40,6 +40,8 @@ export const createCheckoutSessionSchema = z
         employer_name: z.string().trim().min(1).max(120).optional(),
         business_name: z.string().trim().min(1).max(120).optional(),
         nature_of_business: z.string().trim().min(1).max(200).optional(),
+        /** The shopper's Alternative Bank account (repayments). Confirmed by name enquiry; never returned. */
+        altbank_account_number: z.string().regex(/^\d{10}$/).optional(),
         address: z
           .object({ line1: z.string().trim().min(1).max(200), city: z.string().trim().min(1).max(80), state: z.string().trim().min(1).max(80) })
           .strict()

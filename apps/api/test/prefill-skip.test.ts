@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createHarness, type Harness } from './harness';
-import { cart, createCheckout, onboardPartner, openCheckout, verifyIdentity, type OnboardedPartner } from './flows';
+import { cart, createCheckout, verifyAccount, onboardPartner, openCheckout, verifyIdentity, type OnboardedPartner } from './flows';
 
 /** Take what the merchant passed; ask only for what is remaining. */
 describe('Merchant details skip the questions they answer', () => {
@@ -31,9 +31,7 @@ describe('Merchant details skip the questions they answer', () => {
 
   it('the "How do you earn?" step is skipped, and the agreed equity is used, when the merchant sent them', async () => {
     const { c, ref } = await start(`PRE-${Date.now()}-B`, { customer: { income_type: 'SALARY', employer_name: 'Acme Ltd' }, top: { customer_equity_amount: 5_000_000 } }, '22200000001', '1990-04-12');
-    const accounts = await c.get('/accounts');
-    const eligible = accounts.body.accounts.find((a: { eligible: boolean }) => a.eligible);
-    const sel = await c.post('/accounts/select', { account_id: eligible.id });
+    const sel = await verifyAccount(c);
     expect(sel.body.state).toBe('STATEMENT_PENDING');
     const app = await h.prisma.financingApplication.findUniqueOrThrow({ where: { reference: ref } });
     expect(app.incomeProfile).toBe('SALARY_EARNER');

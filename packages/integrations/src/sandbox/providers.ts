@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { randomBase62 } from '@araf/security';
 import {
+  ALTBANK_BANK_CODE,
   ProviderError,
   type AccountOpeningProvider,
   type BankAccount,
@@ -150,6 +151,11 @@ export class SandboxAltBankProvider implements BankAccountProvider, CoreBankingP
 
   async nameEnquiry(bankCode: string, accountNumber: string) {
     if (!/^\d{10}$/.test(accountNumber) || !/^\d{3,6}$/.test(bankCode)) return null;
+    // Alternative Bank accounts held by sandbox identities (existing or opened in the sandbox).
+    if (bankCode === ALTBANK_BANK_CODE) {
+      const acct = await this.getAccount(accountNumber);
+      return acct ? { accountName: acct.accountName } : null;
+    }
     const known = await this.deps.store.get<{ accountName: string }>('NAME_ENQUIRY', `${bankCode}:${accountNumber}`);
     if (known) return known;
     if (accountNumber.startsWith('000')) return null; // sandbox convention: unknown account

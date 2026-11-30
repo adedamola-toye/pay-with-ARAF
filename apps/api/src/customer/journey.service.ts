@@ -3,7 +3,8 @@ import { ModuleRef } from '@nestjs/core';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { classifyScore, customerCreditMessage, isAgeEligible, isValidBvnFormat, type ApplicationState } from '@araf/business-rules';
-import { ProviderError, APP_IDENTITY } from '@araf/integrations';
+import { ALTBANK_BANK_CODE, ProviderError, APP_IDENTITY } from '@araf/integrations';
+import { ownershipConfidence } from './ownership';
 import { generateNumericOtp, hashOtp, maskAccountNumber, maskEmail, maskPhone, randomToken, safeEqual, sha256Hex, signStateToken, verifyOtp, verifyStateToken, hmacSha256Hex } from '@araf/security';
 import type { FinancingApplication } from '@araf/database';
 import { CONFIG, type AppConfig } from '../config';
@@ -77,6 +78,7 @@ export interface MerchantPrefill {
   business_name?: string;
   nature_of_business?: string;
   equity_amount?: number;
+  altbank_account_number?: string;
   address?: { line1: string; city: string; state: string };
 }
 
@@ -622,41 +624,52 @@ export class JourneyService {
 
   // ---- AltBank account verification ----------------------------------------------------
 
-  async listAccounts(applicationId: string, req: AuthedRequest) {
+  /**
+   * The repayment account. There is no core-banking connection: the customer (or the merchant) gives their
+   * Alternative Bank account number and we confirm with a bank name enquiry that it is in their BVN name.
+   * Customers without an account open one here (Altbank finances the purchase, so one is needed before
+   * disbursement).
+   */
+  async accountStep(applicationId: string, req: AuthedRequest) {
     const app = await this.prisma.financingApplication.findUniqueOrThrow({ where: { id: applicationId } });
     if (!['ACCOUNT_VERIFICATION_PENDING', 'ENHANCED_REVIEW_CLEARED'].includes(app.status)) throw new AppError('INVALID_STATE');
     if (app.status === 'ENHANCED_REVIEW_CLEARED') {
       await this.prisma.$transaction(async (tx) => this.state.transitionApplication(tx, await this.ctx.lockApplication(tx, applicationId), 'ACCOUNT_VERIFICATION_PENDING', SYSTEM_ACTOR));
     }
-    const bvn = await this.customerBvn(app.customerId!);
-    const accounts = await this.providers.call(app.environment, 'ALTBANK', 'accounts_by_bvn', this.callCtx(app, req), () =>
-      this.providers.for(app.environment).bankAccounts.findAccountsByBvn(bvn, this.callCtx(app, req)),
-    );
-    const out = [];
-    for (const a of accounts) {
-      // Ownership: the core banking record must carry the verified BVN.
-      if (a.bvn !== bvn) continue;
-      const masked = maskAccountNumber(a.accountNumber);
-      const row = await this.prisma.customerAccount.upsert({
-        where: { customerId_accountNumberMasked_productName: { customerId: app.customerId!, accountNumberMasked: masked, productName: a.productName } },
-        create: { customerId: app.customerId!, accountNumberEncrypted: this.crypto.encrypt(a.accountNumber, `acct:${app.customerId}`), accountNumberMasked: masked, accountName: a.accountName, productName: a.productName, status: a.status, source: 'EXISTING', openedAt: new Date(a.openedAt), verifiedAt: new Date() },
-        update: { status: a.status, verifiedAt: new Date() },
-      });
-      out.push({ id: row.id, account_number: masked, account_name: a.accountName, product: a.productName, status: a.status, eligible: a.status === 'ACTIVE', ineligible_reason: a.status === 'ACTIVE' ? null : 'This account cannot be used for repayments.' });
-    }
-    return { accounts: out, can_open_account: true };
+    const pre = await this.prefillFor(app.checkoutSessionId);
+    void req;
+    return { prefilled_account: pre.altbank_account_number ? maskAccountNumber(pre.altbank_account_number) : null, can_open_account: true };
   }
 
-  async selectAccount(applicationId: string, body: unknown, req: AuthedRequest) {
-    const { account_id } = z.object({ account_id: z.string().uuid() }).strict().parse(body);
+  async verifyAccountNumber(applicationId: string, body: unknown, req: AuthedRequest) {
+    const { account_number } = z.object({ account_number: z.string().regex(/^\d{10}$/).optional() }).strict().parse(body ?? {});
+    const app = await this.prisma.financingApplication.findUniqueOrThrow({ where: { id: applicationId } });
+    if (app.status !== 'ACCOUNT_VERIFICATION_PENDING') throw new AppError('INVALID_STATE');
+    const number = account_number ?? (await this.prefillFor(app.checkoutSessionId)).altbank_account_number;
+    if (!number) fail('VALIDATION_FAILED', { fields: [{ path: 'account_number', message: 'Enter your 10-digit Alternative Bank account number' }] });
+    await this.rateLimit.hit(`acct-enquiry:${app.id}`, 8, 3600);
+    const customer = await this.prisma.customer.findUniqueOrThrow({ where: { id: app.customerId! } });
+    const enquiry = await this.providers.call(app.environment, 'NAME_ENQUIRY', 'resolve', this.callCtx(app, req), () =>
+      this.providers.for(app.environment).nameEnquiry.resolve(ALTBANK_BANK_CODE, number!, this.callCtx(app, req)),
+    );
+    if (!enquiry) throw new AppError('VALIDATION_FAILED', { fields: [{ path: 'account_number', message: 'We could not find that Alternative Bank account. Check the number, or open an account below.' }] });
+    // Ownership: the account must be in the verified (BVN) name.
+    if (ownershipConfidence(enquiry.accountName, customer.firstName, customer.lastName) === 'MISMATCH') {
+      await this.audit.record(req.actor, { action: 'customer.account_name_mismatch', resourceType: 'APPLICATION', resourceId: applicationId, outcome: 'FAILURE' });
+      throw new AppError('VALIDATION_FAILED', { fields: [{ path: 'account_number', message: 'That account is not in your name. Use an Alternative Bank account in your own name.' }] });
+    }
+    const masked = maskAccountNumber(number!);
     await this.prisma.$transaction(async (tx) => {
-      const app = await this.ctx.lockApplication(tx, applicationId);
-      if (app.status !== 'ACCOUNT_VERIFICATION_PENDING') throw new AppError('INVALID_STATE');
-      const acct = await tx.customerAccount.findFirst({ where: { id: account_id, customerId: app.customerId! } });
-      if (!acct || acct.status !== 'ACTIVE') throw new AppError('ACCOUNT_NOT_ELIGIBLE');
-      await this.state.transitionApplication(tx, app, 'ACCOUNT_VERIFIED', req.actor, { data: { selectedAccountId: acct.id } });
-      await this.audit.record(req.actor, { action: 'customer.account_selected', resourceType: 'APPLICATION', resourceId: applicationId, after: { account: acct.accountNumberMasked } }, tx);
-      await this.applyPrefilledIncome(tx, applicationId, app.checkoutSessionId, SYSTEM_ACTOR);
+      const locked = await this.ctx.lockApplication(tx, applicationId);
+      if (locked.status !== 'ACCOUNT_VERIFICATION_PENDING') throw new AppError('INVALID_STATE');
+      const acct = await tx.customerAccount.upsert({
+        where: { customerId_accountNumberMasked_productName: { customerId: locked.customerId!, accountNumberMasked: masked, productName: 'Alternative Bank account' } },
+        create: { customerId: locked.customerId!, accountNumberEncrypted: this.crypto.encrypt(number!, `acct:${locked.customerId}`), accountNumberMasked: masked, accountName: enquiry.accountName, productName: 'Alternative Bank account', status: 'ACTIVE', source: 'EXISTING', verifiedAt: new Date() },
+        update: { accountName: enquiry.accountName, verifiedAt: new Date() },
+      });
+      await this.state.transitionApplication(tx, locked, 'ACCOUNT_VERIFIED', req.actor, { data: { selectedAccountId: acct.id } });
+      await this.audit.record(req.actor, { action: 'customer.account_selected', resourceType: 'APPLICATION', resourceId: applicationId, after: { account: masked, verified_by: 'NAME_ENQUIRY' } }, tx);
+      await this.applyPrefilledIncome(tx, applicationId, locked.checkoutSessionId, SYSTEM_ACTOR);
     });
     return this.view(applicationId, req);
   }
@@ -730,12 +743,14 @@ export class JourneyService {
     const providers = this.providers.for(app.environment);
     const result = await this.providers.call(app.environment, 'ACCOUNT_OPENING', 'get_result', callCtx, () => providers.accountOpening.getResult(correlationRef, callCtx));
     if (result.status !== 'COMPLETED') throw new AppError('ACCOUNT_OPENING_INCOMPLETE');
-    const account = await this.providers.call(app.environment, 'ALTBANK', 'get_account', callCtx, () => providers.bankAccounts.getAccount(result.accountNumber, callCtx));
-    const bvn = await this.customerBvn(app.customerId!);
-    if (!account || account.bvn !== bvn || account.status !== 'ACTIVE') {
+    // No core-banking connection: confirm the new account by name enquiry against the verified BVN name.
+    const customer = await this.prisma.customer.findUniqueOrThrow({ where: { id: app.customerId! } });
+    const enquiry = await this.providers.call(app.environment, 'NAME_ENQUIRY', 'resolve', callCtx, () => providers.nameEnquiry.resolve(ALTBANK_BANK_CODE, result.accountNumber, callCtx));
+    const account = enquiry ? { accountNumber: result.accountNumber, accountName: enquiry.accountName, productName: 'Alternative Bank account', status: 'ACTIVE' as const, openedAt: new Date().toISOString().slice(0, 10) } : null;
+    if (!account || ownershipConfidence(account.accountName, customer.firstName, customer.lastName) === 'MISMATCH') {
       await this.prisma.accountOpeningRequest.update({ where: { id: row.id }, data: { status: 'FAILED', failureCode: 'ACCOUNT_OWNERSHIP_NOT_VERIFIED' } });
       await this.prisma.$transaction((tx) =>
-        this.ctx.raiseException(tx, { code: 'ACCOUNT_NOT_ELIGIBLE', category: 'ACCOUNT_OPENING', application: app, severity: 'MEDIUM', responsibleTeam: 'OPERATIONS', retryEligible: true, detail: 'Newly opened account could not be verified against the customer BVN.' }, actor),
+        this.ctx.raiseException(tx, { code: 'ACCOUNT_NOT_ELIGIBLE', category: 'ACCOUNT_OPENING', application: app, severity: 'MEDIUM', responsibleTeam: 'OPERATIONS', retryEligible: true, detail: 'Newly opened account could not be verified against the customer BVN name.' }, actor),
       );
       throw new AppError('ACCOUNT_NOT_ELIGIBLE');
     }

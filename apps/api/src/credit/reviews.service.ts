@@ -21,7 +21,7 @@ import { AuditService, StateService, SYSTEM_ACTOR, toJsonRaw, type Actor } from 
 import { ProvidersService } from '../common/providers.service';
 import { AppContextService } from '../applications/app-context.service';
 import { ApprovalsService } from '../approvals/approvals.service';
-import { EligibilityService } from './eligibility.service';
+import { EligibilityService, EXISTING_BANK_EXPOSURE_UNAVAILABLE } from './eligibility.service';
 import { JourneyService } from '../customer/journey.service';
 
 const decisionSchema = z
@@ -201,15 +201,12 @@ export class ReviewsService implements OnModuleInit {
     const review = await this.prisma.enhancedReview.findUniqueOrThrow({ where: { id: req.resourceId } });
     const app = await this.prisma.financingApplication.findUniqueOrThrow({ where: { id: review.applicationId } });
     if (app.status !== 'AFFORDABILITY_REVIEW_REQUIRED') return;
-    const bvn = await this.journey.customerBvn(app.customerId!);
-    const c = { correlationId: `review-${review.id}`, applicationReference: app.reference, applicationId: app.id };
-    const exposure = await this.providers.call(app.environment, 'CORE_BANKING', 'customer_exposure', c, () => this.providers.for(app.environment).coreBanking.getCustomerExposure(bvn, c));
     const analysis = await this.prisma.statementAnalysisResult.findFirst({ where: { applicationId: app.id }, orderBy: { createdAt: 'desc' } });
     // The reviewer supplies the assessed income; the Bank's deterministic engine still computes eligibility.
     await this.eligibility.computeAndReserve(app.id, {
       recognisedIncome: BigInt(payload.assessed_monthly_income_naira) * 100n,
       obligations: BigInt(payload.assessed_monthly_obligations_naira ?? 0) * 100n,
-      existingExposure: exposure.totalExposure,
+      existingExposure: EXISTING_BANK_EXPOSURE_UNAVAILABLE,
       analysisResultId: analysis?.id ?? null,
     });
     await this.audit.record(actor, { action: 'review.affordability_cleared', resourceType: 'APPLICATION', resourceId: app.id });

@@ -247,6 +247,17 @@ export interface RepaymentMandateProvider {
   getStatus(mandateReference: string, ctx: CallContext): Promise<{ status: 'AWAITING_AUTHORIZATION' | 'ACTIVE' | 'FAILED' | 'CANCELLED'; failureCode?: string }>;
 }
 
+// ---- Name enquiry (account holder name at a bank) -------------------------------------
+
+/** Alternative Bank's NUBAN bank code (Paystack / NIBSS). */
+export const ALTBANK_BANK_CODE = '000304';
+
+export interface NameEnquiryProvider {
+  readonly name: string;
+  /** The account holder's name, or null when the account does not exist at that bank. */
+  resolve(bankCode: string, accountNumber: string, ctx: CallContext): Promise<{ accountName: string } | null>;
+}
+
 // ---- Backup repayment card (Paystack) -------------------------------------------------
 
 /** A card saved for later charges. The authorization code is a secret: store it encrypted. */
@@ -332,6 +343,7 @@ export interface ProviderSet {
   araf: ArafWorkflowProvider;
   remita: RepaymentMandateProvider;
   cards: CardCollectionProvider;
+  nameEnquiry: NameEnquiryProvider;
   payments: VendorPaymentProvider;
   notifications: NotificationProvider;
   malware: MalwareScanner;

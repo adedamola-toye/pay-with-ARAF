@@ -1,11 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Badge, Button, Skeleton } from '@araf/ui';
+import { Button, Field, Input, Skeleton } from '@araf/ui';
 import { safeHref } from '@/lib/api';
-import type { AccountRow } from '@/lib/types';
 import { useAction, useCheckout } from '../context';
-import { ChoiceCard, ErrorNotice, StepCard, Why } from '../ui';
+import { ErrorNotice, StepCard, Why } from '../ui';
 
 function useAccountOpening() {
   const { api, base } = useCheckout();
@@ -22,22 +21,23 @@ function useAccountOpening() {
   return { busy, error, start };
 }
 
+/**
+ * Repayment account. There is no core-banking lookup: the customer (or the merchant) gives their Alternative Bank
+ * account number and the Bank confirms by name enquiry that it is in their name. No account? Open one here.
+ */
 export function AccountStep() {
-  const { api, base, view } = useCheckout();
+  const { api, base, view, summary } = useCheckout();
   const { busy, error, run } = useAction();
   const opening = useAccountOpening();
-  const [accounts, setAccounts] = useState<AccountRow[] | null>(null);
+  const [info, setInfo] = useState<{ prefilled_account: string | null } | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
-  const [selected, setSelected] = useState<string>('');
+  const [number, setNumber] = useState('');
+  const [useOther, setUseOther] = useState(false);
 
   const load = useCallback(async () => {
     setLoadError(null);
-    setAccounts(null);
     try {
-      const r = await api.get<{ accounts: AccountRow[] }>(`${base}/accounts`);
-      setAccounts(r.accounts);
-      const eligible = r.accounts.filter((a) => a.eligible);
-      if (eligible.length === 1) setSelected(eligible[0].id);
+      setInfo(await api.get<{ prefilled_account: string | null }>(`${base}/accounts`));
     } catch (e) {
       setLoadError(e);
     }
@@ -47,69 +47,50 @@ export function AccountStep() {
   }, [load]);
 
   const first = view.customer?.first_name;
-  const hasEligible = (accounts ?? []).some((a) => a.eligible);
+  const prefilled = info?.prefilled_account && !useOther ? info.prefilled_account : null;
+  const valid = /^\d{10}$/.test(number);
 
   return (
     <StepCard
       eyebrow="Step 2 · Confirm eligibility"
-      title={first ? `Good news, ${first} — let’s set up repayments` : 'Choose your repayment account'}
+      title={first ? `Good news, ${first} — let’s set up repayments` : 'Your repayment account'}
       description="You passed the preliminary eligibility check. Repayments are collected from an Alternative Bank account in your name."
     >
-      <div aria-live="polite" aria-busy={!accounts && !loadError}>
-        {loadError ? (
-          <ErrorNotice error={loadError} action={<Button size="sm" variant="secondary" onClick={() => void load()}>Retry</Button>} />
-        ) : !accounts ? (
-          <div className="space-y-3">
-            <Skeleton className="h-16 w-full" />
-            <Skeleton className="h-16 w-full" />
-            <span className="sr-only">Looking for Alternative Bank accounts linked to your BVN…</span>
+      {loadError ? (
+        <ErrorNotice error={loadError} action={<Button size="sm" variant="secondary" onClick={() => void load()}>Retry</Button>} />
+      ) : !info ? (
+        <Skeleton className="h-24 w-full" />
+      ) : prefilled ? (
+        <div className="space-y-3">
+          <div className="rounded-md border border-border bg-surface-2 px-4 py-3 text-sm">
+            <p className="text-muted">Alternative Bank account provided by {summary.partner.name}</p>
+            <p className="mt-1 font-mono text-base text-fg">{prefilled}</p>
           </div>
-        ) : accounts.length === 0 ? (
-          <div className="rounded-md border border-dashed border-border-strong px-4 py-5 text-sm text-muted">
-            <p className="font-medium text-fg">We didn’t find an Alternative Bank account linked to your BVN.</p>
-            <p className="mt-1">You can open one online in a few minutes, then come straight back here.</p>
-          </div>
-        ) : (
-          <fieldset className="space-y-3">
-            <legend className="mb-2 text-sm font-semibold text-fg">Accounts linked to your BVN</legend>
-            {accounts.map((a) => (
-              <ChoiceCard
-                key={a.id}
-                name="account"
-                value={a.id}
-                checked={selected === a.id}
-                onChange={setSelected}
-                disabled={!a.eligible}
-                title={
-                  <>
-                    {a.product} <span className="font-mono font-normal text-muted">{a.account_number}</span>
-                  </>
-                }
-                badge={!a.eligible ? <Badge tone="neutral">{a.status.replace(/_/g, ' ').toLowerCase()}</Badge> : undefined}
-                description={a.eligible ? a.account_name : a.ineligible_reason ?? 'This account cannot be used for repayments.'}
-              />
-            ))}
-          </fieldset>
-        )}
-      </div>
-
-      {accounts && accounts.length > 0 && (
-        <>
           <ErrorNotice error={error} />
-          <Button size="lg" block disabled={!selected || !!opening.busy} loading={busy === 'select'} onClick={() => void run('select', () => api.post(`${base}/accounts/select`, { account_id: selected }))}>
-            {(() => {
-              const a = accounts.find((x) => x.id === selected);
-              return a ? `Use ${a.account_number} for my repayments` : 'Choose an account for repayments';
-            })()}
+          <Button size="lg" block loading={busy === 'verify'} disabled={!!opening.busy} onClick={() => void run('verify', () => api.post(`${base}/accounts/verify`, {}))}>
+            {`Use ${prefilled} for my repayments`}
           </Button>
-        </>
+          <button type="button" className="text-sm font-medium text-gold-strong underline" onClick={() => setUseOther(true)}>
+            Use a different Alternative Bank account
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <Field label="Your Alternative Bank account number" hint="10 digits. We confirm it is in your name.">
+            {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} inputMode="numeric" autoComplete="off" maxLength={10} value={number} onChange={(e) => setNumber(e.target.value.replace(/\D/g, '').slice(0, 10))} />}
+          </Field>
+          <ErrorNotice error={error} />
+          <Button size="lg" block loading={busy === 'verify'} disabled={!valid || !!opening.busy} onClick={() => void run('verify', () => api.post(`${base}/accounts/verify`, { account_number: number }))}>
+            {valid ? `Use ••••••${number.slice(-4)} for my repayments` : 'Enter your account number'}
+          </Button>
+        </div>
       )}
 
-      {accounts && (
-        <div className={accounts.length > 0 ? 'border-t border-border pt-5' : ''}>
-          {accounts.length > 0 && <p className="mb-3 text-sm text-muted">{hasEligible ? 'Prefer a new account for this purchase?' : 'None of these accounts can be used for repayments.'}</p>}
+      {info && (
+        <div className="border-t border-border pt-5">
+          <p className="mb-3 text-sm text-muted">Don’t have an Alternative Bank account? You can open one online in a few minutes.</p>
           <ErrorNotice error={opening.error} className="mb-3" />
-          <Button size="lg" block variant={accounts.length === 0 ? 'primary' : 'secondary'} loading={opening.busy === 'open-account'} disabled={!!busy} onClick={() => void opening.start()}>
+          <Button size="lg" block variant="secondary" loading={opening.busy === 'open-account'} disabled={!!busy} onClick={() => void opening.start()}>
             Open an Alternative Bank account
           </Button>
           <p className="mt-2 text-xs text-muted">You’ll continue on The Alternative Bank’s secure account opening page and return here automatically.</p>

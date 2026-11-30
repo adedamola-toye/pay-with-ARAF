@@ -539,8 +539,8 @@ export class PartnersService implements OnModuleInit {
     const input = settlementAccountSchema.parse(body);
     const vendor = await this.prisma.vendor.findFirst({ where: { id: vendorId, partnerId } });
     if (!vendor) throw new AppError('NOT_FOUND');
-    const enquiry = await this.providers.call(this.config.PLATFORM_ENVIRONMENT, 'ALTBANK', 'name_enquiry', { correlationId: actor.correlationId ?? 'x' }, () =>
-      this.providers.for(this.config.PLATFORM_ENVIRONMENT).bankAccounts.nameEnquiry(input.bank_code, input.account_number, { correlationId: actor.correlationId ?? 'x' }),
+    const enquiry = await this.providers.call(this.config.PLATFORM_ENVIRONMENT, 'NAME_ENQUIRY', 'resolve', { correlationId: actor.correlationId ?? 'x' }, () =>
+      this.providers.for(this.config.PLATFORM_ENVIRONMENT).nameEnquiry.resolve(input.bank_code, input.account_number, { correlationId: actor.correlationId ?? 'x' }),
     );
     const verified = !!enquiry;
     const acct = await this.prisma.$transaction(async (tx) => {

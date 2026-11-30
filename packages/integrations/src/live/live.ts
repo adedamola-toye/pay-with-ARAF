@@ -35,6 +35,7 @@ export function liveProviders(): ProviderSet {
     araf: failClosed('ARAF Workflow', 'ARAF workflow (live — not configured)'),
     remita: failClosed('Remita', 'Remita (live — not configured)'),
     cards: failClosed('Paystack', 'Paystack cards (live — not configured)'),
+    nameEnquiry: failClosed('Paystack', 'Name enquiry (live — not configured)'),
     payments: failClosed('Vendor Payments', 'Vendor payments (live — not configured)'),
     notifications: failClosed('Notifications', 'Notifications (live — not configured)'),
     malware: failClosed('Malware Scanning', 'Malware scanning (live — not configured)'),

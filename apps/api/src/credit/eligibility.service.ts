@@ -42,6 +42,13 @@ const pricingOf = (x: { annualProfitRateBps: number }): ProductPricing => ({ ann
 const TERMS_TEXT =
   'This is an indicative financing offer for a Murabaha (cost-plus sale) asset financing. It is not final approval and not a sale contract. Final approval is subject to the Bank’s review, documentation, repayment mandate and acquisition of the asset by the Bank. The profit markup is a disclosed profit on the sale of the asset, not interest.';
 
+/**
+ * The customer's OTHER borrowing at the Bank is not available: there is no core-banking connection (D-038).
+ * The single-obligor limit therefore counts Pay with ARAF's own exposure (active and consumed reservations); ARAF's
+ * credit reviewers, who see the customer's other facilities, remain the check on total exposure.
+ */
+export const EXISTING_BANK_EXPOSURE_UNAVAILABLE = 0n;
+
 @Injectable()
 export class EligibilityService {
   constructor(
@@ -109,10 +116,7 @@ export class EligibilityService {
       }
       // Business owners: repayments (existing + proposed) may not exceed 10% of average monthly turnover.
       const obligations = resolveExistingObligations(credit.bureauMonthlyObligationsKobo ?? null, result.recurringObligationsKobo, policy);
-      const bvn = await this.journey.customerBvn(app.customerId!);
-      const c = { correlationId, applicationReference: app.reference, applicationId };
-      const exposure = await this.providers.call(app.environment, 'CORE_BANKING', 'customer_exposure', c, () => this.providers.for(app.environment).coreBanking.getCustomerExposure(bvn, c));
-      await this.computeAndReserve(applicationId, { recognisedIncome: turnover!, obligations, existingExposure: exposure.totalExposure, analysisResultId: result.id });
+      await this.computeAndReserve(applicationId, { recognisedIncome: turnover!, obligations, existingExposure: EXISTING_BANK_EXPOSURE_UNAVAILABLE, analysisResultId: result.id });
       return;
     }
 
@@ -139,13 +143,10 @@ export class EligibilityService {
     }
 
     const obligations = resolveExistingObligations(credit.bureauMonthlyObligationsKobo ?? null, result.recurringObligationsKobo, policy);
-    const bvn = await this.journey.customerBvn(app.customerId!);
-    const c = { correlationId, applicationReference: app.reference, applicationId };
-    const exposure = await this.providers.call(app.environment, 'CORE_BANKING', 'customer_exposure', c, () => this.providers.for(app.environment).coreBanking.getCustomerExposure(bvn, c));
     await this.computeAndReserve(applicationId, {
       recognisedIncome: salary.recognisedMonthlySalary,
       obligations,
-      existingExposure: exposure.totalExposure,
+      existingExposure: EXISTING_BANK_EXPOSURE_UNAVAILABLE,
       analysisResultId: result.id,
       monthBreakdown,
     });

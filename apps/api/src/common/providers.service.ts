@@ -3,6 +3,7 @@ import {
   ArafHttpProvider,
   PericulumHttpProvider,
   PaystackCardProvider,
+  PaystackNameEnquiryProvider,
   SandboxCardProvider,
   SeedfiHttpProvider,
   EmailRoutingNotificationProvider,
@@ -138,6 +139,7 @@ export class ProvidersService {
       araf: new SandboxArafProvider(prisma),
       remita: new SandboxRemitaProvider(deps),
       cards: new SandboxCardProvider(deps),
+      nameEnquiry: { name: 'Name enquiry (sandbox simulator)', resolve: (bankCode: string, accountNumber: string) => altbank.nameEnquiry(bankCode, accountNumber) },
       payments: new SandboxPaymentProvider(deps),
       notifications: emailProvider ? new EmailRoutingNotificationProvider(emailProvider, sandboxNotifications) : sandboxNotifications,
       malware: new SandboxMalwareScanner(),
@@ -163,6 +165,7 @@ export class ProvidersService {
     }
     if (config.PAYSTACK_MODE === 'connected' && config.PAYSTACK_SECRET_KEY) {
       this.connected.cards = new PaystackCardProvider({ secretKey: config.PAYSTACK_SECRET_KEY, baseUrl: config.PAYSTACK_BASE_URL });
+      this.connected.nameEnquiry = new PaystackNameEnquiryProvider({ secretKey: config.PAYSTACK_SECRET_KEY, baseUrl: config.PAYSTACK_BASE_URL });
     }
     if (config.PERICULUM_MODE === 'connected' && config.PERICULUM_CLIENT_ID && config.PERICULUM_CLIENT_SECRET) {
       this.connected.periculum = new PericulumHttpProvider({
@@ -192,7 +195,7 @@ export class ProvidersService {
 
   /** Whether a provider (by its call name) is served by a real, connected adapter. */
   private isConnected(provider: string): boolean {
-    return (provider === 'ARAF' && !!this.connected.araf) || (provider === 'SEEDFI' && !!this.connected.credit) || (provider === 'PERICULUM' && !!this.connected.periculum) || (provider === 'PAYSTACK' && !!this.connected.cards);
+    return (provider === 'ARAF' && !!this.connected.araf) || (provider === 'SEEDFI' && !!this.connected.credit) || (provider === 'PERICULUM' && !!this.connected.periculum) || (provider === 'PAYSTACK' && !!this.connected.cards) || (provider === 'NAME_ENQUIRY' && !!this.connected.nameEnquiry);
   }
 
   isSimulated(environment: Environment): boolean {

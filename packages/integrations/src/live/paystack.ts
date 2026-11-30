@@ -115,3 +115,31 @@ export class PaystackCardProvider implements CardCollectionProvider {
     };
   }
 }
+
+/** Name enquiry via Paystack: GET /bank/resolve?account_number&bank_code → data.account_name (422 = no such account). */
+export class PaystackNameEnquiryProvider {
+  readonly name = 'Paystack name enquiry (live)';
+  constructor(private readonly opts: PaystackOptions) {}
+  async resolve(bankCode: string, accountNumber: string, _ctx: CallContext): Promise<{ accountName: string } | null> {
+    if (!/^\d{10}$/.test(accountNumber) || !/^\d{3,6}$/.test(bankCode)) return null;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), this.opts.timeoutMs ?? 20_000);
+    let res: Response;
+    try {
+      res = await (this.opts.fetchImpl ?? fetch)(`${(this.opts.baseUrl ?? 'https://api.paystack.co').replace(/\/$/, '')}/bank/resolve?account_number=${encodeURIComponent(accountNumber)}&bank_code=${encodeURIComponent(bankCode)}`, {
+        method: 'GET',
+        signal: ctrl.signal,
+        headers: { Authorization: `Bearer ${this.opts.secretKey}`, Accept: 'application/json' },
+      });
+    } catch (e) {
+      throw new ProviderError(P, (e as Error).name === 'AbortError' ? 'TIMEOUT' : 'UNAVAILABLE');
+    } finally {
+      clearTimeout(timer);
+    }
+    if (res.status === 401 || res.status === 403) throw new ProviderError(P, 'AUTHENTICATION_FAILED');
+    if (res.status === 422 || res.status === 400 || res.status === 404) return null;
+    if (!res.ok) throw new ProviderError(P, 'UNAVAILABLE', `HTTP ${res.status}`);
+    const name = str(obj(obj(await res.json().catch(() => null)).data).account_name, 120).trim();
+    return name ? { accountName: name } : null;
+  }
+}

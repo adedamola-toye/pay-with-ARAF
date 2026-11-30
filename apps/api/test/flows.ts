@@ -1,4 +1,5 @@
 import request from 'supertest';
+import { sandboxAccountNumber } from '@araf/integrations';
 import { expect } from 'vitest';
 import { totpAt } from '@araf/security';
 import { drain, loginPortal, nextTotp, staff, type Harness, type PortalAgent } from './harness';
@@ -116,6 +117,8 @@ export async function createCheckout(h: Harness, p: OnboardedPartner, body: obje
 }
 
 export interface CustomerAgent {
+  /** The BVN this customer verified with (sandbox identities). */
+  bvn?: string;
   sessionId: string;
   post(path: string, body?: unknown): request.Test;
   get(path: string): request.Test;
@@ -145,6 +148,7 @@ export async function latestOtp(h: Harness, sessionId: string): Promise<string> 
 /** Customer: consents → BVN/DOB → OTP → (automatic SeedFi assessment). */
 export async function verifyIdentity(h: Harness, c: CustomerAgent, bvn: string, dob: string) {
   expect((await c.post('/consents', { consents: ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] })).status).toBe(200);
+  c.bvn = bvn;
   const idv = await c.post('/identity', { bvn, date_of_birth: dob });
   expect(idv.status, JSON.stringify(idv.body)).toBe(200);
   const otp = await c.post('/identity/otp', { code: await latestOtp(h, c.sessionId) });
@@ -156,11 +160,9 @@ export async function toOfferAccepted(h: Harness, c: CustomerAgent, bvn: string,
   const otp = await verifyIdentity(h, c, bvn, dob);
   expect(otp.status, JSON.stringify(otp.body)).toBe(200);
   expect(otp.body.state).toBe('ACCOUNT_VERIFICATION_PENDING');
-  const accounts = await c.get('/accounts');
-  const eligible = accounts.body.accounts.find((a: { eligible: boolean }) => a.eligible);
-  expect((await c.post('/accounts/select', { account_id: eligible.id })).body.state).toBe('ACCOUNT_VERIFIED');
+  expect((await verifyAccount(c)).body.state).toBe('ACCOUNT_VERIFIED');
   expect((await c.post('/income-profile', { income_profile: 'SALARY_EARNER' })).body.state).toBe('STATEMENT_PENDING');
-  const stmt = await c.post('/statements/altbank');
+  const stmt = await monoStatement(h, c);
   expect(stmt.status, JSON.stringify(stmt.body)).toBe(200);
   await drain(h, 1);
   const st = await c.state();
@@ -196,4 +198,19 @@ export async function linkBackupCard(h: Harness, c: CustomerAgent, approve = tru
   const ref = decodeURIComponent(start.body.authorization_url.split('/').pop());
   await request(h.http).post(`/api/sandbox/card/${encodeURIComponent(ref)}/authorize`).send({ approve });
   return c.post('/repayment-card/verify', { reference: ref });
+}
+
+/** Customer confirms their sandbox Alternative Bank account by number (name enquiry; no core banking). */
+export async function verifyAccount(c: CustomerAgent, accountNumber?: string) {
+  await c.get('/accounts');
+  return c.post('/accounts/verify', { account_number: accountNumber ?? sandboxAccountNumber(c.bvn!) });
+}
+
+/** Customer shares a statement from any bank through the sandbox Mono stand-in. */
+export async function monoStatement(h: Harness, c: CustomerAgent) {
+  const session = await c.post('/statements/mono/session');
+  if (session.status !== 200) return session;
+  const ref = session.body.connect_url.split('/').pop();
+  const auth = await request(h.http).post(`/api/sandbox/mono/${ref}/authorize`).send({ institution: 'Lagoon Bank (sandbox)', outcome: 'SUCCESS' });
+  return c.post('/statements/mono/exchange', { code: auth.body.code });
 }
