@@ -3,8 +3,8 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createHarness, drain, staffEmail, type Harness } from './harness';
-import { cart, createCheckout, onboardPartner, openCheckout, toOfferAccepted, type OnboardedPartner } from './flows';
+import { createHarness, drain, staff, staffEmail, type Harness } from './harness';
+import { cart, createCheckout, latestOtp, linkBackupCard, onboardPartner, openCheckout, toOfferAccepted, type OnboardedPartner } from './flows';
 
 /**
  * Connected mode: Pay with ARAF talks to the real ARAF's integration API (here a stand-in server that checks the
@@ -141,6 +141,52 @@ describe('Connected to the real ARAF', () => {
     const approved = await h.prisma.financingApplication.findUniqueOrThrow({ where: { id: app.id } });
     // Approval hands over to documentation (offer letter) before booking.
     expect(approved.status).toBe('DOCUMENTATION_PENDING');
+    expect(araf.seen.every((s) => s.valid)).toBe(true);
+  });
+
+  it('hands booking and vendor payment to ARAF, and releases the goods only after ARAF reports the vendor paid', async () => {
+    const created = await createCheckout(h, mall, cart(`CON-PAY-${Date.now()}`));
+    const c = await openCheckout(h, created.body.session_id);
+    await toOfferAccepted(h, c, '22200000019', '1990-01-19');
+    const app = await h.prisma.financingApplication.findUniqueOrThrow({ where: { reference: created.body.application_reference } });
+    const ref = app.arafReference!;
+    expect((await callback(ref, 'APPROVED', { decision: 'APPROVED' })).status).toBe(200);
+
+    // The customer signs and sets up repayments; Pay with ARAF then tells ARAF the case is ready to book.
+    await c.post('/documents/otp', { purpose: 'DOCUMENT_SIGNING' });
+    expect((await c.post('/documents/sign', { code: await latestOtp(h, created.body.session_id) })).body.state).toBe('MANDATE_PENDING');
+    const m = await c.post('/mandate/start');
+    await request(h.http).post(`/api/sandbox/remita/${m.body.authorization_url.split('/').pop()}/authorize`).send({ approve: true });
+    await c.post('/mandate/verify');
+    expect((await linkBackupCard(h, c)).body.state).toBe('BOOKING_PENDING');
+    await drain(h, 2);
+    const ready = araf.seen.map((s) => (s.path.endsWith('/reports') ? (JSON.parse(s.body) as { type: string; arafReference: string }) : null)).filter((r) => r?.type === 'READY_FOR_BOOKING');
+    expect(ready.map((r) => r!.arafReference)).toContain(ref);
+
+    // Booking and vendor payment are ARAF's: Pay with ARAF's own buttons refuse.
+    const cad = await staff(h, 'cad');
+    const settlement = await staff(h, 'settlement');
+    expect((await cad.post(`/api/admin/applications/${app.id}/booking`)).status).toBeGreaterThanOrEqual(400);
+    expect((await settlement.post(`/api/admin/applications/${app.id}/vendor-payment`)).status).toBeGreaterThanOrEqual(400);
+
+    expect((await callback(ref, 'BOOKED', { booking_reference: 'BK-ARAF-0001' })).status).toBe(200);
+    let now = await h.prisma.financingApplication.findUniqueOrThrow({ where: { id: app.id } });
+    expect(now.status).toBe('FINANCING_BOOKED');
+    expect((await h.prisma.bookingRecord.findUniqueOrThrow({ where: { applicationId: app.id } })).bookingReference).toBe('BK-ARAF-0001');
+
+    // A payment that is not the financed amount is refused and raised as a critical exception; nothing is released.
+    const offer = await h.prisma.financingOffer.findFirstOrThrow({ where: { applicationId: app.id, status: 'ACCEPTED' } });
+    const wrong = await callback(ref, 'VENDOR_PAID', { payment_reference: 'NIP-WRONG', amount_kobo: String(offer.financingAmountKobo - 100n) });
+    expect(wrong.status).toBe(422);
+    expect(await h.prisma.operationalException.count({ where: { applicationId: app.id, severity: 'CRITICAL', detail: { contains: 'NIP-WRONG' } } })).toBe(1);
+    now = await h.prisma.financingApplication.findUniqueOrThrow({ where: { id: app.id } });
+    expect(now.status).toBe('FINANCING_BOOKED');
+
+    expect((await callback(ref, 'VENDOR_PAID', { payment_reference: 'NIP-0001', amount_kobo: String(offer.financingAmountKobo) })).status).toBe(200);
+    const ins = await h.prisma.vendorPaymentInstruction.findFirstOrThrow({ where: { applicationId: app.id } });
+    expect(ins).toMatchObject({ status: 'CONFIRMED', providerReference: 'NIP-0001', amountKobo: offer.financingAmountKobo });
+    now = await h.prisma.financingApplication.findUniqueOrThrow({ where: { id: app.id } });
+    expect(['VENDOR_PAYMENT_CONFIRMED', 'RELEASE_AUTHORIZED']).toContain(now.status);
     expect(araf.seen.every((s) => s.valid)).toBe(true);
   });
 

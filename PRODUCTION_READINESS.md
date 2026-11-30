@@ -30,12 +30,13 @@ for what to request from each provider.
 | BVN identity verification + SMS gateway (API spec, credentials) | Technology / Compliance | Outstanding — pilot blocker |
 | SeedFi integration | Credit Risk / Technology | Outstanding — pilot blocker. ARAF already integrates SeedFi Seed Score (API v2.0); a Pay with ARAF API key and confirmation of the same contract are needed |
 | Periculum integration | Technology / Credit Risk | Outstanding — pilot blocker. ARAF already integrates Periculum Insights; Pay with ARAF credentials needed |
-| AltBank core banking (accounts, statements, exposure, booking, debit) | Technology / CAD | Outstanding — pilot blocker |
-| Vendor payment rail | Finance / Technology | Outstanding — pilot blocker |
+| AltBank account confirmation (name enquiry) | Finance / Technology | **Built** on Paystack bank resolve (D-038). Needs the Paystack key on the deployments |
+| Booking and vendor payment | CAD (in ARAF) | **Built** — done by ARAF's CAD and reported back (D-038). No core-banking or payment-rail API needed |
 | ARAF integration (API + event contract) | Technology / Credit Admin | **Built** — contract v1 implemented both sides (D-034), tested locally end to end. Needs: merge/deploy of ARAF branch `claude/pay-with-araf-connection`, production URL, shared secret |
 | Outbound execution-status reporting to ARAF (D-013) | Technology / Credit Admin | **Built** — part of contract v1 |
-| Remita integration | Technology / Operations | Outstanding — after pilot (pilot debits the AltBank account) |
-| Mono integration | Technology | Outstanding — after pilot |
+| Remita integration | Technology / Operations | Outstanding — pilot blocker (repayments are collected by direct debit; no core-banking debit, D-038) |
+| Paystack backup card | Finance / Technology | **Built** (D-037). Needs ARAF's Paystack key on the deployments |
+| Mono integration | Technology | Outstanding — optional for the pilot (PDF upload works for any bank) |
 | Account opening integration (callback support) | Digital Banking | Outstanding — after pilot |
 | Secrets manager / KMS; malware scanning | Technology / InfoSec | Outstanding |
 | Security assessment & independent penetration test | Information Security | Outstanding |
@@ -51,11 +52,10 @@ for what to request from each provider.
 | Mono contract + keys (Connect product) | External statement acquisition | Simulator + stand-in page | Production statements (non-AltBank) |
 | Periculum API documentation + keys | Statement analysis | Simulator | Production affordability |
 | BVN verification service | Identity, OTP channel | Simulator | Production identity |
-| AltBank account/statement/core banking APIs | Accounts, statements, exposure, booking | Simulator | Production |
 | Account opening platform callback spec | Resume after account opening | Simulator + signed callback | New-to-bank customers |
 | ARAF API + status events | Authoritative approval | Built (connected mode, D-034); simulator remains for sandbox | ARAF deployment + shared secret |
 | Remita mandate API | Repayment mandates | Simulator | Production |
-| Payment rail (NIP / internal) | Vendor payment + refunds | Simulator | Production payments |
+| Payment rail (NIP / internal) | Vendor payment + refunds | Not integrated: ARAF's CAD pays in the Bank's systems (D-038); refunds handled manually | — |
 | SMS / email gateway | Notifications, OTP | Email live via Resend; SMS sandbox inbox | Production OTP (SMS) |
 | Malware scanning service | PDF uploads | EICAR detection only | Production uploads |
 | KMS/HSM, secrets manager | Key management | Env-var keys (local) | Production |
@@ -68,14 +68,14 @@ for what to request from each provider.
 * Source documents listed in spec §3 (SWR, ARAF process, brand, provider docs) were not supplied;
   the build follows the specification text and records every interpretation as PROPOSED.
 * Portfolio reporting (outstanding balances, repayments, past-due) is intentionally unavailable —
-  requires core banking integration.
+  those come from the Bank's own books (no core-banking integration, D-038).
 * Customer equity is enabled in the sandbox (D-023): the merchant collects it and confirms it via
   the API; the Bank does not collect equity itself. Refund of confirmed equity on later cancellation
   is a merchant obligation still to be agreed.
 * Embedded checkout requires HTTPS in production (partitioned cookies); live provider pages that
   refuse framing (Remita, Mono) need pop-up adapters (D-026).
 * Returns after completion record refunds and reverse the (simulated) booking but do not compute
-  residual financing balances (core banking responsibility).
+  residual financing balances (the Bank's books, D-038).
 * WhatsApp notifications not implemented (channel not approved/integrated).
 * Excel export: CSV only (formula-injection safe).
 * OpenTelemetry tracing SDK not wired (correlation ids, structured logs and metrics are).

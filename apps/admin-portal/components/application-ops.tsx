@@ -26,7 +26,8 @@ interface OpDef {
 const humanList = (xs: string[]) => xs.map((x) => humanize(x)).join(', ');
 
 export function OperationsPanel({ app, onChanged }: { app: AppDetail; onChanged: () => void }) {
-  const { can } = useSession();
+  const { can, me } = useSession();
+  const inAraf = !!me?.araf_connected;
   const [open, setOpen] = useState<OpId | null>(null);
   const [gateResult, setGateResult] = useState<{ authorized: boolean; blockers: string[]; pending_conditions?: string[]; reference?: string } | null>(null);
   const [refundTarget, setRefundTarget] = useState('');
@@ -46,10 +47,10 @@ export function OperationsPanel({ app, onChanged }: { app: AppDetail; onChanged:
       blocked: !invoice ? 'No vendor invoice has been issued yet (issued after financing approval).' : invoice.status !== 'ISSUED' ? `Invoice is already ${humanize(invoice.status).toLowerCase()}.` : undefined,
     },
     {
-      id: 'booking', group: 'Credit administration (CAD)', title: 'Request booking in core banking', perm: 'booking.execute', label: 'Request booking',
-      description: 'Books the approved financing in core banking (idempotent). Booking is not payment.',
-      enabled: app.status === 'BOOKING_PENDING',
-      blocked: app.booking?.status === 'BOOKED' ? `Already booked (${app.booking.reference}).` : app.status !== 'BOOKING_PENDING' ? `Available when the application is “Booking pending” (currently ${humanize(app.status)}). Documents must be signed and the mandate active.` : undefined,
+      id: 'booking', group: 'Credit administration (CAD)', title: 'Request booking', perm: 'booking.execute', label: 'Request booking',
+      description: inAraf ? 'ARAF’s CAD books the financing and the booking reference is reported here.' : 'Books the approved financing (idempotent). Booking is not payment.',
+      enabled: !inAraf && app.status === 'BOOKING_PENDING',
+      blocked: inAraf ? (app.booking?.status === 'BOOKED' ? `Booked in ARAF (${app.booking.reference}).` : 'Done in ARAF by CAD once the customer is ready; reported here.') : app.booking?.status === 'BOOKED' ? `Already booked (${app.booking.reference}).` : app.status !== 'BOOKING_PENDING' ? `Available when the application is “Booking pending” (currently ${humanize(app.status)}). Documents must be signed and the mandate active.` : undefined,
     },
     {
       id: 'possession', group: 'Credit administration (CAD)', title: 'Record possession evidence', perm: 'cad.conditions.manage', label: 'Record evidence',
@@ -59,9 +60,9 @@ export function OperationsPanel({ app, onChanged }: { app: AppDetail; onChanged:
     },
     {
       id: 'payment', group: 'Settlement', title: 'Initiate vendor payment', perm: 'payment.initiate', label: 'Create instruction', tone: 'gold',
-      description: 'Creates a payment instruction (maker). It executes only after a Finance Officer approves it.',
-      enabled: Array.isArray(app.payment_blockers) && app.payment_blockers.length === 0,
-      blocked: app.payment_blockers === null ? `Available once financing is booked (currently ${humanize(app.status)}).` : app.payment_blockers.length ? <>Blocked by: <strong>{humanList(app.payment_blockers)}</strong></> : undefined,
+      description: inAraf ? 'ARAF’s CAD pays the vendor (one officer records, another confirms); the confirmed payment is reported here.' : 'Creates a payment instruction (maker). It executes only after a Finance Officer approves it.',
+      enabled: !inAraf && Array.isArray(app.payment_blockers) && app.payment_blockers.length === 0,
+      blocked: inAraf ? (confirmedPayment ? 'Paid in ARAF and confirmed.' : 'Done in ARAF by CAD after booking; reported here.') : app.payment_blockers === null ? `Available once financing is booked (currently ${humanize(app.status)}).` : app.payment_blockers.length ? <>Blocked by: <strong>{humanList(app.payment_blockers)}</strong></> : undefined,
     },
     {
       id: 'evaluate', group: 'Goods release', title: 'Evaluate release gate', perm: 'application.read', label: 'Evaluate gate',
@@ -99,7 +100,7 @@ export function OperationsPanel({ app, onChanged }: { app: AppDetail; onChanged:
   return (
     <div className="space-y-6">
       <Alert tone="info" title="Each step is distinct">
-        Approval (ARAF) ≠ booking (core banking) ≠ payment instruction (maker) ≠ payment confirmed (authoritative source) ≠ release authorised (all conditions). Actions are enabled only when their preconditions hold; the platform re-checks every rule.
+        Approval (ARAF) ≠ booking ≠ payment instruction (maker) ≠ payment confirmed (authoritative source) ≠ release authorised (all conditions). Actions are enabled only when their preconditions hold; the platform re-checks every rule.
       </Alert>
       {gateResult && (
         <Alert
@@ -146,7 +147,7 @@ export function OperationsPanel({ app, onChanged }: { app: AppDetail; onChanged:
       <ActionDialog
         open={open === 'booking'}
         onClose={() => setOpen(null)}
-        title="Request booking in core banking"
+        title="Request booking"
         description="The financing is booked against the customer’s account with an idempotency key. If the outcome is unknown it is reconciled before any retry."
         confirmLabel="Request booking"
         onConfirm={() => api.post<{ status: string; booking_reference?: string; reason?: string; message?: string }>(`/api/admin/applications/${app.id}/booking`)}

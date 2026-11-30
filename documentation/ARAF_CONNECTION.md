@@ -12,7 +12,14 @@ ARAF's `docs/PAY-WITH-ARAF.md`.
 | Pay with ARAF → ARAF | Submit an application (checks, affordability, offer, schedule, consents) | Customer accepts the offer |
 | Pay with ARAF → ARAF | Look up a submission by idempotency key | After a timeout, before any retry |
 | ARAF → Pay with ARAF | Signed decision callbacks: `UNDER_REVIEW`, `INFO_REQUESTED`, `INFO_PROVIDED`, `APPROVED`, `REJECTED` | Credit staff act in ARAF |
-| Pay with ARAF → ARAF | Execution reports: customer reply, booking, vendor payment, release, delivery, refunds | As each step happens |
+| Pay with ARAF → ARAF | Report `READY_FOR_BOOKING` | Customer has signed, activated the direct debit and linked a backup card |
+| ARAF → Pay with ARAF | Signed callbacks `BOOKED` (`booking_reference`) and `VENDOR_PAID` (`payment_reference`, `amount_kobo`) | ARAF's CAD books, then pays the vendor (maker-checker) (D-038) |
+| Pay with ARAF → ARAF | Execution reports: customer reply, release, delivery, refunds | As each step happens |
+
+When connected, Pay with ARAF's own "Request booking" and "Initiate vendor payment" actions are switched off.
+`BOOKED` moves the application to *Financing booked*. `VENDOR_PAID` records the payment as confirmed by an
+authoritative source and runs the goods-release gate. A `VENDOR_PAID` amount that is not the financed amount
+is refused (HTTP 422), raised as a critical exception, and nothing is released.
 | Browser → ARAF → Pay with ARAF | Staff sign-in to the admin portal with an ARAF account | "Sign in with ARAF (@altbank.ng)" |
 
 ## Settings

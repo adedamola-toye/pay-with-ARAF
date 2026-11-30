@@ -203,6 +203,8 @@ export interface StatementAnalysisProvider {
  */
 export type ArafStatusReportType =
   | 'CUSTOMER_INFORMATION_PROVIDED'
+  /** Customer documents, mandate and backup card are done: ARAF's CAD may book and pay the vendor. */
+  | 'READY_FOR_BOOKING'
   | 'EQUITY_CONFIRMED'
   | 'BOOKING_CONFIRMED'
   | 'BOOKING_FAILED'

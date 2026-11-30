@@ -344,6 +344,29 @@ every customer still has an **Alternative Bank account** (booking and the primar
   - Card-on-file and recurring-debit consent wording (Compliance).
   - Whether the ₦50 check can be waived for cards the customer already linked.
 
+### D-038 — No core-banking integration; ARAF's CAD books and pays the vendor
+Decided by the business ("We are not putting Core banking"; booking and vendor payment: "ARAF does it").
+* **Accounts:** the customer (or the merchant, in pre-fill) gives the Alternative Bank account number. It is
+  confirmed by name enquiry (bank code `000304`; Paystack resolve when connected) against the BVN name.
+  A customer without one can open one before disbursement.
+* **Statements:** from any bank, by PDF upload (Periculum) or Mono. The AltBank statement pull is removed.
+* **Existing exposure:** not read from the Bank. The single-obligor check counts Pay with ARAF's own
+  reservations only. SeedFi's bureau obligations still feed affordability.
+* **Booking and vendor payment:** done by ARAF's CAD in the Bank's own systems.
+  - Pay with ARAF reports `READY_FOR_BOOKING` once documents are signed, the mandate is active and a backup card
+    is linked.
+  - ARAF records the booking (callback `BOOKED`), then one Disbursement Officer records the vendor payment and a
+    second confirms it (callback `VENDOR_PAID`).
+  - The amount must equal the financed amount on both sides; a mismatch is refused and raised as critical.
+  - Pay with ARAF's own booking and vendor-payment actions are off when connected to ARAF (still used with the
+    sandbox simulator).
+  - Goods release still runs only through `evaluateRelease`.
+* **Consequences:**
+  - No core-banking or payment-rail API is needed for the pilot.
+  - Repayments are collected by the Remita direct debit on the AltBank account, with the backup card (D-037)
+    when it is not funded. Remita therefore moves into the pilot.
+  - Portfolio balances and missed-payment detection come from the Bank's own books, outside Pay with ARAF.
+
 ### D-025 — Business owners: 10% of turnover, assessed automatically (PROPOSED)
 Business owners are now assessed by the engine: existing obligations plus the proposed instalment
 may not exceed 10% of average monthly turnover from the 12-month Periculum analysis. Unreliable

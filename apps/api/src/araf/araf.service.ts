@@ -18,7 +18,11 @@ export const arafEventSchema = z
     event_id: z.string().min(6).max(80),
     araf_reference: z.string().min(3).max(80),
     sequence: z.number().int().nonnegative(),
-    stage: z.enum(['UNDER_REVIEW', 'INFO_REQUESTED', 'INFO_PROVIDED', 'APPROVED', 'REJECTED']),
+    /** BOOKED and VENDOR_PAID: ARAF's CAD booked the financing / paid the vendor (no core banking here, D-038). */
+    stage: z.enum(['UNDER_REVIEW', 'INFO_REQUESTED', 'INFO_PROVIDED', 'APPROVED', 'REJECTED', 'BOOKED', 'VENDOR_PAID']),
+    booking_reference: z.string().min(3).max(80).optional(),
+    payment_reference: z.string().min(3).max(80).optional(),
+    amount_kobo: z.union([z.string().regex(/^\d{1,15}$/), z.number().int().positive()]).optional(),
     decision: z.string().max(80).optional(),
     note: z.string().max(1000).optional(),
     actor_name: z.string().max(120).optional(),
@@ -99,7 +103,16 @@ export class ArafService {
       },
       cart_snapshot: items.map((i) => ({ sku: i.sku, name: i.name, quantity: i.quantity, unit_amount_kobo: i.unitAmountKobo.toString(), category: i.category })),
       vendor_invoice_reference: `INV-${app.reference}`,
-      settlement_beneficiary: vendor.settlementAccounts[0] ? { bank: vendor.settlementAccounts[0].bankName, account_masked: vendor.settlementAccounts[0].accountNumberMasked, account_name: vendor.settlementAccounts[0].accountName } : null,
+      // ARAF's CAD pays the vendor (D-038), so ARAF receives the full verified settlement account (encrypted at rest there).
+      settlement_beneficiary: vendor.settlementAccounts[0]
+        ? {
+            bank: vendor.settlementAccounts[0].bankName,
+            bank_code: vendor.settlementAccounts[0].bankCode,
+            account_number: this.crypto.decrypt(vendor.settlementAccounts[0].accountNumberEncrypted, `settlement:${vendor.id}`),
+            account_masked: vendor.settlementAccounts[0].accountNumberMasked,
+            account_name: vendor.settlementAccounts[0].verifiedName ?? vendor.settlementAccounts[0].accountName,
+          }
+        : null,
       consents: consents.map((c) => ({ type: c.consentType, version: c.version, accepted_at: c.acceptedAt })),
       document_references: docs.map((d) => ({ id: d.id, kind: d.kind, sha256: d.sha256 })),
       policy_version_id: app.creditPolicyVersionId,
@@ -199,6 +212,7 @@ export class ArafService {
       await this.prisma.arafStatusEvent.update({ where: { id: record.id }, data: { outcome: 'IGNORED_STALE', processedAt: new Date() } });
       return { outcome: 'IGNORED_STALE' };
     }
+    let mismatch = false;
     try {
       await this.prisma.$transaction(async (tx) => {
         const locked = await this.ctx.lockApplication(tx, app.id);
@@ -227,9 +241,20 @@ export class ArafService {
             await this.journey.emitMerchant(tx, locked, 'financing.approved');
             await this.operations.onFinancingApproved(tx, locked, actor);
             break;
+          case 'BOOKED':
+            if (!event.booking_reference) throw new AppError('VALIDATION_FAILED');
+            await this.operations.arafBooked(tx, locked, event.booking_reference, actor);
+            break;
+          case 'VENDOR_PAID':
+            if (!event.payment_reference || event.amount_kobo === undefined) throw new AppError('VALIDATION_FAILED');
+            mismatch = (await this.operations.arafVendorPaid(tx, locked, { reference: event.payment_reference, amountKobo: BigInt(event.amount_kobo) }, actor)) === 'AMOUNT_MISMATCH';
+            break;
         }
-        await tx.arafStatusEvent.update({ where: { id: record.id }, data: { outcome: 'APPLIED', processedAt: new Date() } });
+        await tx.arafStatusEvent.update({ where: { id: record.id }, data: { outcome: mismatch ? 'REJECTED_INVALID' : 'APPLIED', processedAt: new Date() } });
       });
+      if (mismatch) throw new AppError('VALIDATION_FAILED', undefined, 'Vendor payment amount does not match the financed amount.');
+      // The vendor is paid: run the release gate (outside the transaction, as the rest of the system does).
+      if (event.stage === 'VENDOR_PAID') await this.operations.evaluateRelease(app.id, actor);
     } catch (e) {
       await this.prisma.arafStatusEvent.update({ where: { id: record.id }, data: { outcome: 'REJECTED_INVALID', processedAt: new Date() } });
       throw e;

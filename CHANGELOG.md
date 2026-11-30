@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.0 — 2026-11-30
+### Changed
+- No core-banking integration (D-038):
+  - The AltBank account is given by number and confirmed by name enquiry.
+  - Statements come from any bank (PDF or Mono).
+  - Exposure counts Pay with ARAF's own reservations only.
+- Connected to ARAF, booking and vendor payment are done by ARAF's CAD:
+  - Pay with ARAF reports `READY_FOR_BOOKING`.
+  - New callbacks `BOOKED` and `VENDOR_PAID` move the application on and run the release gate.
+  - A wrong amount is refused and raised as critical.
+  - The admin portal's own booking and payment buttons are off.
+- The vendor's bank code and full account number are sent to ARAF so CAD can pay.
+### Added
+- Tests: connected booking and vendor payment end to end, including the amount mismatch.
+
 ## 0.7.0 — 2026-11-28
 ### Added
 - Backup repayment card from any bank via Paystack (D-037):

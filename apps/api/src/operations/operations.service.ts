@@ -296,6 +296,11 @@ export class OperationsService implements OnModuleInit {
     if (mandate?.status !== 'ACTIVE') return false;
     if (this.config.BACKUP_CARD_REQUIRED && !(await tx.repaymentCard.findFirst({ where: { applicationId, status: 'ACTIVE' } }))) return false;
     await this.state.transitionApplication(tx, app, 'BOOKING_PENDING', actor);
+    // Connected to ARAF: tell ARAF's CAD the customer side is complete, so they can book and pay the vendor.
+    if (this.config.ARAF_MODE === 'connected') {
+      const offer = await tx.financingOffer.findFirstOrThrow({ where: { applicationId, status: 'ACCEPTED' } });
+      await this.arafReports.record(tx, app, 'READY_FOR_BOOKING', { financing_amount_kobo: offer.financingAmountKobo.toString(), deferred_sale_price_kobo: offer.deferredSalePriceKobo.toString(), tenor_months: offer.tenorMonths, vendor_payment_amount_kobo: offer.financingAmountKobo.toString() });
+    }
     return true;
   }
 
@@ -318,6 +323,8 @@ export class OperationsService implements OnModuleInit {
   }
 
   async requestBooking(applicationId: string, actor: Actor) {
+    // Connected to ARAF: ARAF's CAD books the financing and reports it (D-038).
+    if (this.config.ARAF_MODE === 'connected') throw new AppError('INVALID_STATE', undefined, 'Booking is done in ARAF and reported here.');
     const app = await this.prisma.financingApplication.findUniqueOrThrow({ where: { id: applicationId } });
     if (app.status !== 'BOOKING_PENDING') throw new AppError('INVALID_STATE');
     const conds = await this.conditions(this.prisma, applicationId);
@@ -379,6 +386,67 @@ export class OperationsService implements OnModuleInit {
       await this.audit.record(actor, { action: 'booking.confirmed', resourceType: 'APPLICATION', resourceId: applicationId, partnerId: locked.partnerId, after: { bookingReference } }, tx);
     });
     return { status: 'BOOKED', booking_reference: bookingReference };
+  }
+
+  /** ARAF's CAD booked the financing (signed ARAF report; no core banking here, D-038). */
+  async arafBooked(tx: Tx, app: FinancingApplication, bookingReference: string, actor: Actor) {
+    if (app.status === 'FINANCING_BOOKED') return;
+    if (app.status !== 'BOOKING_PENDING') throw new AppError('INVALID_STATE');
+    const offer = await tx.financingOffer.findFirstOrThrow({ where: { applicationId: app.id, status: 'ACCEPTED' } });
+    await tx.bookingRecord.upsert({
+      where: { applicationId: app.id },
+      create: { applicationId: app.id, idempotencyKey: `araf-booking-${app.id}`, status: 'BOOKED', bookingReference, bookedAt: new Date(), arafApprovalReference: app.arafReference, financingAmountKobo: offer.financingAmountKobo, profitKobo: offer.profitKobo, deferredSalePriceKobo: offer.deferredSalePriceKobo, tenorMonths: offer.tenorMonths, requestedAt: new Date() },
+      update: { status: 'BOOKED', bookingReference, bookedAt: new Date() },
+    });
+    await tx.exposureReservation.updateMany({ where: { applicationId: app.id, status: 'ACTIVE' }, data: { status: 'CONSUMED' } });
+    await this.state.transitionApplication(tx, app, 'FINANCING_BOOKED', actor, { reason: 'BOOKED_IN_ARAF' });
+    await this.emit(tx, app, 'financing.booked', { booking_reference: bookingReference });
+    await this.audit.record(actor, { action: 'booking.confirmed', resourceType: 'APPLICATION', resourceId: app.id, partnerId: app.partnerId, after: { bookingReference, source: 'ARAF' } }, tx);
+  }
+
+  /**
+   * ARAF's CAD paid the vendor (signed ARAF report = authoritative source). The amount must equal the financed
+   * amount; any mismatch raises a critical exception and nothing is confirmed (no release).
+   */
+  async arafVendorPaid(tx: Tx, app: FinancingApplication, p: { reference: string; amountKobo: bigint }, actor: Actor) {
+    const existing = await tx.vendorPaymentInstruction.findFirst({ where: { applicationId: app.id, status: 'CONFIRMED' } });
+    if (existing) return 'CONFIRMED' as const;
+    if (app.status !== 'FINANCING_BOOKED') throw new AppError('INVALID_STATE');
+    const offer = await tx.financingOffer.findFirstOrThrow({ where: { applicationId: app.id, status: 'ACCEPTED' } });
+    if (p.amountKobo !== offer.financingAmountKobo) {
+      await this.ctx.raiseException(tx, { code: 'PAYMENT_STATUS_UNKNOWN', category: 'RECONCILIATION', application: app, severity: 'CRITICAL', responsibleTeam: 'SETTLEMENT', retryEligible: false, detail: `ARAF reported vendor payment ${p.reference} of ${formatNaira(p.amountKobo)}, but the financed amount is ${formatNaira(offer.financingAmountKobo)}. Release blocked until resolved.` }, actor);
+      // Committed with the exception (the caller refuses the event after the transaction); nothing is confirmed.
+      return 'AMOUNT_MISMATCH' as const;
+    }
+    const acct = (await this.beneficiary(app))!;
+    const reference = await this.refs.next('PAY', { tx });
+    const ins = await tx.vendorPaymentInstruction.create({
+      data: {
+        reference,
+        applicationId: app.id,
+        partnerId: app.partnerId,
+        environment: app.environment,
+        idempotencyKey: `araf-vpay-${app.id}`,
+        amountKobo: p.amountKobo,
+        vendorId: app.vendorId,
+        settlementAccountId: acct.id,
+        beneficiaryName: acct.verifiedName ?? acct.accountName,
+        beneficiaryAccountMasked: acct.accountNumberMasked,
+        beneficiaryBankName: acct.bankName,
+        status: 'INITIATED',
+        isSimulated: false,
+        initiatedById: actor.id ?? 'araf',
+      },
+    });
+    await tx.vendorPaymentEvent.create({ data: { instructionId: ins.id, status: 'INITIATED', source: 'ARAF', amountKobo: ins.amountKobo, detail: 'Paid by ARAF CAD' } });
+    await this.state.transitionApplication(tx, app, 'VENDOR_PAYMENT_PENDING', actor, { reason: 'PAID_IN_ARAF' });
+    await this.setPaymentStatus(tx, ins, 'CONFIRMED', 'ARAF', actor, { providerReference: p.reference, confirmedByAuthoritativeSource: true, confirmedAt: new Date(), reconciliationStatus: 'MATCHED' });
+    const fresh = await tx.financingApplication.findUniqueOrThrow({ where: { id: app.id } });
+    await this.state.transitionApplication(tx, fresh, 'VENDOR_PAYMENT_CONFIRMED', actor);
+    await this.satisfy(tx, app.id, 'ASSET_ACQUIRED', actor, `${reference}/${p.reference}`);
+    await this.emit(tx, fresh, 'vendor.payment_confirmed', { payment_reference: reference, vendor_payment_amount: Number(p.amountKobo), payment_status: 'CONFIRMED' });
+    await this.audit.record(actor, { action: 'payment.confirmed', resourceType: 'VENDOR_PAYMENT_INSTRUCTION', resourceId: ins.id, partnerId: app.partnerId, after: { providerReference: p.reference, source: 'ARAF' } }, tx);
+    return 'CONFIRMED' as const;
   }
 
   async recordPossession(applicationId: string, body: unknown, actor: Actor) {
@@ -450,6 +518,8 @@ export class OperationsService implements OnModuleInit {
 
   /** Maker: create the payment instruction. Execution only follows checker approval. */
   async initiatePayment(applicationId: string, actor: Actor) {
+    // Connected to ARAF: ARAF's CAD pays the vendor and reports it (D-038). Never two payment paths.
+    if (this.config.ARAF_MODE === 'connected') throw new AppError('INVALID_STATE', undefined, 'The vendor is paid from ARAF and reported here.');
     const blockers = await this.paymentPreconditions(applicationId);
     if (blockers.includes('DUPLICATE_PAYMENT_INSTRUCTION')) throw new AppError('DUPLICATE_PAYMENT_ATTEMPT');
     if (blockers.length) throw new AppError('PRECONDITIONS_NOT_MET', { blockers });
