@@ -153,7 +153,7 @@ export default function InvitePage() {
       {step === 2 && (
         <>
           <h1 className="mt-1 text-xl font-semibold tracking-tight">Your account is active</h1>
-          <p className="mt-1 text-sm text-muted">Sign in with your email, new password and an authenticator code.</p>
+          <p className="mt-1 text-sm text-muted">Sign in with your email, new password and the 6-digit code we email you.</p>
           <Link href={info.type === 'STAFF' ? '/login?reason=ACTIVATED' : '/login'} className="mt-6 inline-flex h-12 w-full items-center justify-center rounded-md bg-ink px-6 text-base font-medium text-ink-contrast hover:opacity-90">
             Continue to sign in
           </Link>

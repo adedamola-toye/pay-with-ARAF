@@ -3,12 +3,13 @@ import { Body, Controller, Get, HttpCode, Inject, Injectable, Param, Post, Query
 import { signArafRequest } from '@araf/integrations';
 import type { Response } from 'express';
 import { z } from 'zod';
-import { generateTotpSecret, hashPassword, passwordPolicyErrors, randomToken, safeEqual, totpUri, verifyPassword, verifyTotp } from '@araf/security';
+import { generateNumericOtp, generateTotpSecret, hashOtp, hashPassword, maskEmail, passwordPolicyErrors, randomToken, safeEqual, totpUri, verifyOtp, verifyPassword, verifyTotp } from '@araf/security';
 import { CONFIG, type AppConfig } from '../config';
 import { AppError, fail } from '../common/errors';
 import { CryptoService } from '../common/crypto.service';
 import { PrismaService } from '../common/prisma.service';
 import { AuditService, RateLimitService } from '../common/core.services';
+import { ProvidersService } from '../common/providers.service';
 import { Ctx, Public, PortalSession, SESSION_COOKIES, type AuthedRequest, type PortalName } from './auth.guard';
 
 const loginSchema = z.object({ email: z.string().email().max(254), password: z.string().min(1).max(256) }).strict();
@@ -19,6 +20,12 @@ const SESSION_ABSOLUTE_MS = 8 * 3600_000;
 const LOCK_THRESHOLD = 5;
 const LOCK_MS = 15 * 60_000;
 
+// Admin sign-in second factor: a 6-digit code emailed to the staff address.
+const ADMIN_LOGIN_PURPOSE = 'ADMIN_LOGIN';
+const ADMIN_OTP_TTL_MS = 5 * 60_000;
+const ADMIN_OTP_RESEND_MS = 60_000;
+const ADMIN_OTP_MAX_ATTEMPTS = 5;
+
 export const csrfCookieName = (portal: PortalName) => `araf_csrf_${portal.toLowerCase()}`;
 
 @Injectable()
@@ -28,6 +35,7 @@ export class AuthService {
     private readonly crypto: CryptoService,
     private readonly rateLimit: RateLimitService,
     private readonly audit: AuditService,
+    private readonly providers: ProvidersService,
     @Inject(CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -84,29 +92,133 @@ export class AuthService {
     }
     const mfa = await this.prisma.mfaCredential.findFirst({ where: { userId: user.id, verifiedAt: { not: null } } });
     if (!mfa) throw new AppError('MFA_REQUIRED', undefined, 'MFA enrolment is required. Use your invitation link to enrol.');
-    await this.issueSession(res, portal, user.id, false, req);
+    const { session } = await this.issueSession(res, portal, user.id, false, req);
     await this.audit.record({ ...req.actor, id: user.id, label: user.email }, { action: 'auth.password_verified', resourceType: 'USER', resourceId: user.id });
+    if (portal === 'ADMIN') {
+      const sent = await this.issueAdminLoginOtp(user.id, user.email, session.id, req);
+      return {
+        mfa_required: true,
+        method: sent.delivered ? 'EMAIL' : 'TOTP',
+        otp_sent_to: sent.sentTo,
+        email_delivery_failed: !sent.delivered,
+        expires_in_seconds: ADMIN_OTP_TTL_MS / 1000,
+        resend_available_in_seconds: sent.delivered ? ADMIN_OTP_RESEND_MS / 1000 : 0,
+      };
+    }
     return { mfa_required: true };
+  }
+
+  /**
+   * Email the admin sign-in code. Stored hashed (never in plaintext) and bound to this session.
+   * A failed delivery is non-fatal at login (an enrolled authenticator still works); resend is strict.
+   */
+  private async issueAdminLoginOtp(userId: string, email: string, sessionId: string, req: AuthedRequest, strict = false) {
+    const id = crypto.randomUUID();
+    const code = generateNumericOtp(6);
+    const destinationMasked = maskEmail(email);
+    await this.prisma.$transaction(async (tx) => {
+      // A fresh code invalidates earlier ones (replay prevention).
+      await tx.otpChallenge.updateMany({ where: { applicationId: userId, purpose: ADMIN_LOGIN_PURPOSE, consumedAt: null, invalidatedAt: null }, data: { invalidatedAt: new Date() } });
+      await tx.otpChallenge.create({
+        data: {
+          id,
+          purpose: ADMIN_LOGIN_PURPOSE,
+          applicationId: userId,
+          customerSessionId: sessionId,
+          codeHash: hashOtp(code, id, this.config.OTP_PEPPER),
+          channel: 'EMAIL',
+          destinationMasked,
+          maxAttempts: ADMIN_OTP_MAX_ATTEMPTS,
+          expiresAt: new Date(Date.now() + ADMIN_OTP_TTL_MS),
+          resendAvailableAt: new Date(Date.now() + ADMIN_OTP_RESEND_MS),
+        },
+      });
+    });
+    // Delivered synchronously (never via the outbox) so the code is not persisted anywhere.
+    const callCtx = { correlationId: req.correlationId };
+    try {
+      await this.providers.call(this.config.PLATFORM_ENVIRONMENT, 'NOTIFICATIONS', 'send_otp', callCtx, () =>
+        this.providers.for(this.config.PLATFORM_ENVIRONMENT).notifications.send(
+          {
+            channel: 'EMAIL',
+            destination: email,
+            subject: 'Your Pay with ARAF sign-in code',
+            body: `Your Pay with ARAF admin sign-in code is ${code}. It expires in 5 minutes. Never share this code.`,
+          },
+          callCtx,
+        ),
+      );
+    } catch {
+      await this.prisma.otpChallenge.update({ where: { id }, data: { invalidatedAt: new Date() } }).catch(() => undefined);
+      await this.audit.record({ ...req.actor, id: userId, label: email }, { action: 'auth.mfa_code_sent', resourceType: 'USER', resourceId: userId, outcome: 'FAILURE', reason: 'DELIVERY_FAILED' });
+      if (strict) throw new AppError('OTP_DELIVERY_FAILED');
+      return { id, sentTo: destinationMasked, delivered: false };
+    }
+    await this.audit.record({ ...req.actor, id: userId, label: email }, { action: 'auth.mfa_code_sent', resourceType: 'USER', resourceId: userId, after: { channel: 'EMAIL', destination: destinationMasked } });
+    return { id, sentTo: destinationMasked, delivered: true };
+  }
+
+  async resendAdminMfa(req: AuthedRequest) {
+    const ctx = req.portal!;
+    await this.rateLimit.hit(`mfa-resend:${ctx.userId}`, 5, 300);
+    const last = await this.prisma.otpChallenge.findFirst({
+      where: { applicationId: ctx.userId, purpose: ADMIN_LOGIN_PURPOSE, consumedAt: null, invalidatedAt: null },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (last && last.resendAvailableAt.getTime() > Date.now()) {
+      throw new AppError('OTP_RESEND_COOLDOWN', { retry_after_seconds: Math.ceil((last.resendAvailableAt.getTime() - Date.now()) / 1000) });
+    }
+    const user = await this.prisma.user.findUnique({ where: { id: ctx.userId } });
+    if (!user || user.status !== 'ACTIVE') throw new AppError('UNAUTHENTICATED');
+    const sent = await this.issueAdminLoginOtp(user.id, user.email, ctx.sessionId, req, true);
+    return { otp_sent_to: sent.sentTo, expires_in_seconds: ADMIN_OTP_TTL_MS / 1000, resend_available_in_seconds: ADMIN_OTP_RESEND_MS / 1000 };
+  }
+
+  /** Returns true when the code matches and is consumed. Attempts are bounded per challenge. */
+  private async consumeAdminLoginOtp(userId: string, sessionId: string, code: string, req: AuthedRequest) {
+    const ch = await this.prisma.otpChallenge.findFirst({
+      where: { applicationId: userId, customerSessionId: sessionId, purpose: ADMIN_LOGIN_PURPOSE, consumedAt: null, invalidatedAt: null },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!ch || ch.expiresAt.getTime() < Date.now() || ch.attempts >= ch.maxAttempts) return false;
+    if (!verifyOtp(code, ch.id, this.config.OTP_PEPPER, ch.codeHash)) {
+      const updated = await this.prisma.otpChallenge.update({ where: { id: ch.id }, data: { attempts: { increment: 1 } } });
+      await this.audit.record(req.actor, { action: 'auth.mfa', resourceType: 'USER', resourceId: userId, outcome: 'FAILURE', after: { method: 'EMAIL', attempts: updated.attempts } });
+      if (updated.attempts >= ch.maxAttempts) await this.prisma.otpChallenge.update({ where: { id: ch.id }, data: { invalidatedAt: new Date() } });
+      return false;
+    }
+    const consumed = await this.prisma.otpChallenge.updateMany({ where: { id: ch.id, consumedAt: null }, data: { consumedAt: new Date() } });
+    return consumed.count === 1;
   }
 
   async verifyMfa(portal: PortalName, body: unknown, req: AuthedRequest, res: Response) {
     const { code } = codeSchema.parse(body);
     const ctx = req.portal!;
     await this.rateLimit.hit(`mfa:${ctx.userId}`, 10, 300);
-    const cred = await this.prisma.mfaCredential.findFirst({ where: { userId: ctx.userId, verifiedAt: { not: null } } });
-    if (!cred) throw new AppError('MFA_REQUIRED');
-    const step = verifyTotp(this.crypto.decrypt(cred.secretEncrypted, `mfa:${ctx.userId}`), code);
-    // Reject codes from the same or an earlier time-step (replay protection).
-    if (step === null || (cred.lastUsedStep !== null && BigInt(step) <= cred.lastUsedStep)) {
-      await this.audit.record(req.actor, { action: 'auth.mfa', resourceType: 'USER', resourceId: ctx.userId, outcome: 'FAILURE' });
-      throw new AppError('MFA_INVALID');
+    let method: 'EMAIL' | 'TOTP' | null = null;
+    // Admins get a 6-digit code by email. Existing authenticator codes still work as a fallback
+    // (e.g. sandbox scripts and staff with an enrolled app).
+    if (portal === 'ADMIN' && (await this.consumeAdminLoginOtp(ctx.userId, ctx.sessionId, code, req))) method = 'EMAIL';
+    if (!method) {
+      const cred = await this.prisma.mfaCredential.findFirst({ where: { userId: ctx.userId, verifiedAt: { not: null } } });
+      if (!cred) throw new AppError('MFA_REQUIRED');
+      const step = verifyTotp(this.crypto.decrypt(cred.secretEncrypted, `mfa:${ctx.userId}`), code);
+      // Reject codes from the same or an earlier time-step (replay protection).
+      if (step === null || (cred.lastUsedStep !== null && BigInt(step) <= cred.lastUsedStep)) {
+        await this.audit.record(req.actor, { action: 'auth.mfa', resourceType: 'USER', resourceId: ctx.userId, outcome: 'FAILURE' });
+        throw new AppError('MFA_INVALID');
+      }
+      await this.prisma.mfaCredential.update({ where: { id: cred.id }, data: { lastUsedStep: BigInt(step) } });
+      method = 'TOTP';
     }
-    await this.prisma.mfaCredential.update({ where: { id: cred.id }, data: { lastUsedStep: BigInt(step) } });
+    if (portal === 'ADMIN') {
+      await this.prisma.otpChallenge.updateMany({ where: { applicationId: ctx.userId, purpose: ADMIN_LOGIN_PURPOSE, consumedAt: null, invalidatedAt: null }, data: { invalidatedAt: new Date() } });
+    }
     // Rotate the session after MFA (session fixation protection).
     await this.prisma.session.update({ where: { id: ctx.sessionId }, data: { revokedAt: new Date(), revokedReason: 'ROTATED_AFTER_MFA' } });
     const { csrf } = await this.issueSession(res, portal, ctx.userId, true, req);
     await this.prisma.user.update({ where: { id: ctx.userId }, data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() } });
-    await this.audit.record(req.actor, { action: 'auth.login', resourceType: 'USER', resourceId: ctx.userId });
+    await this.audit.record(req.actor, { action: 'auth.login', resourceType: 'USER', resourceId: ctx.userId, after: { method } });
     return { authenticated: true, csrf_token: csrf };
   }
 
@@ -303,6 +415,13 @@ export class AuthController {
   @PortalSession('ADMIN', true)
   mfaAdmin(@Body() body: unknown, @Ctx() req: AuthedRequest, @Res({ passthrough: true }) res: Response) {
     return this.auth.verifyMfa('ADMIN', body, req, res);
+  }
+
+  @Post('admin/mfa/resend')
+  @HttpCode(200)
+  @PortalSession('ADMIN', true)
+  mfaAdminResend(@Ctx() req: AuthedRequest) {
+    return this.auth.resendAdminMfa(req);
   }
 
   @Post('partner/mfa')

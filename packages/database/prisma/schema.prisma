@@ -689,7 +689,7 @@ model IdentityVerification {
 
 model OtpChallenge {
   id                    String    @id @default(uuid())
-  purpose               String // IDENTITY | RESUME | SALE_CONTRACT | DOCUMENT_SIGNING
+  purpose               String // IDENTITY | RESUME | SALE_CONTRACT | DOCUMENT_SIGNING | ADMIN_LOGIN (applicationId holds the staff userId)
   applicationId         String
   identityVerificationId String?
   customerSessionId     String

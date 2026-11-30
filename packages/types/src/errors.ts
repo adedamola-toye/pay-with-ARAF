@@ -36,6 +36,7 @@ export const ERRORS = {
   ACCOUNT_LOCKED: E(423, 'This account is temporarily locked. Please try again later or contact support.', 'SECURITY'),
   MFA_REQUIRED: E(401, 'Multi-factor authentication is required.', 'SECURITY'),
   MFA_INVALID: E(401, 'The authentication code is invalid or has expired.', 'SECURITY'),
+  OTP_DELIVERY_FAILED: E(503, 'We could not send your sign-in code. Please try again.', 'SECURITY', true),
   SESSION_EXPIRED: E(401, 'Your session has expired. Please verify again to continue.', 'CUSTOMER'),
   // Partner API
   INVALID_API_KEY: E(401, 'Invalid API key.', 'PARTNER'),

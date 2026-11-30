@@ -20,7 +20,7 @@ const SSO_ERRORS: Record<string, string> = {
 const REASONS: Record<string, { tone: 'info' | 'warning'; text: string }> = {
   MFA_REQUIRED: { tone: 'info', text: 'Complete two-factor verification to continue.' },
   SIGNED_OUT: { tone: 'info', text: 'You have signed out.' },
-  ACTIVATED: { tone: 'info', text: 'Your account is active. Sign in with your new password and authenticator code.' },
+  ACTIVATED: { tone: 'info', text: 'Your account is active. Sign in with your new password and the code we email you.' },
 };
 
 function safeNext(n: string | null): string {
@@ -38,6 +38,10 @@ export default function LoginPage() {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [deliveryFailed, setDeliveryFailed] = useState(false);
+  const [resendIn, setResendIn] = useState(0);
+  const [resending, setResending] = useState(false);
   const ssoError = useQueryParam('sso_error');
   const [sso, setSso] = useState<{ enabled: boolean; email_domains: string[] } | null>(null);
 
@@ -46,18 +50,46 @@ export default function LoginPage() {
     fetch('/api/auth/admin/sso/config', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then(setSso).catch(() => setSso(null));
   }, []);
 
+  useEffect(() => {
+    if (resendIn <= 0) return;
+    const t = setTimeout(() => setResendIn((s) => s - 1), 1000);
+    return () => clearTimeout(t);
+  }, [resendIn]);
+
   const submitCredentials = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      await authApi.post('/api/auth/admin/login', { email: email.trim(), password });
+      const res = await authApi.post<{ otp_sent_to?: string; email_delivery_failed?: boolean; resend_available_in_seconds?: number }>('/api/auth/admin/login', { email: email.trim(), password });
+      setSentTo(res.otp_sent_to ?? null);
+      setDeliveryFailed(Boolean(res.email_delivery_failed));
+      setResendIn(res.resend_available_in_seconds ?? 60);
       setStep('mfa');
       setCode('');
     } catch (err) {
       setError(err);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const resendCode = async () => {
+    setResending(true);
+    setError(null);
+    try {
+      const res = await authApi.post<{ resend_available_in_seconds?: number }>('/api/auth/admin/mfa/resend', {});
+      setResendIn(res.resend_available_in_seconds ?? 60);
+      setDeliveryFailed(false);
+      setCode('');
+    } catch (err) {
+      setError(err);
+      if (err instanceof ApiError) {
+        const n = Number(err.details?.retry_after_seconds);
+        if (Number.isFinite(n) && n > 0) setResendIn(Math.ceil(n));
+      }
+    } finally {
+      setResending(false);
     }
   };
 
@@ -82,15 +114,20 @@ export default function LoginPage() {
   return (
     <Card className="p-6 sm:p-8">
       <p className="text-xs font-semibold uppercase tracking-[0.14em] text-gold-strong">Bank administration</p>
-      <h1 className="mt-1 text-xl font-semibold tracking-tight">{step === 'credentials' ? 'Sign in' : 'Two-factor verification'}</h1>
+      <h1 className="mt-1 text-xl font-semibold tracking-tight">{step === 'credentials' ? 'Sign in' : 'Check your email'}</h1>
       <p className="mt-1 text-sm text-muted">
-        {step === 'credentials' ? 'Use your Alternative Bank staff account.' : 'Enter the 6-digit code from your authenticator app.'}
+        {step === 'credentials'
+          ? 'Use your Alternative Bank staff account.'
+          : `Enter the 6-digit code from your email${sentTo ? ` (sent to ${sentTo})` : ''}.`}
       </p>
 
       {notice && step === 'credentials' && <Alert tone={notice.tone} className="mt-5">{notice.text}</Alert>}
       <div aria-live="assertive" className="mt-5 empty:hidden">
         {error ? <ErrorAlert error={error} title={step === 'mfa' ? 'Verification failed' : 'Sign-in failed'} /> : null}
       </div>
+      {step === 'mfa' && deliveryFailed && (
+        <Alert tone="warning" className="mt-5">We could not email your sign-in code. Please try resending it.</Alert>
+      )}
 
       {ssoError && step === 'credentials' && <Alert tone="warning" className="mt-5">{SSO_ERRORS[ssoError] ?? 'Sign in with ARAF did not complete.'}</Alert>}
       {step === 'credentials' && sso?.enabled && (
@@ -123,17 +160,22 @@ export default function LoginPage() {
           <OtpInput
             value={code}
             disabled={busy}
-            label="Authenticator code"
+            label="Email code"
             onChange={(v) => {
               setCode(v);
               if (v.length === 6) void submitCode(v);
             }}
           />
-          <p className="text-xs text-muted">Codes refresh every 30 seconds and can be used once. If a code is rejected, wait for the next one.</p>
+          <p className="text-xs text-muted">The code expires in 5 minutes and can be used once.</p>
           <Button type="submit" block size="lg" loading={busy} disabled={code.length !== 6}>Verify and sign in</Button>
-          <button type="button" className="w-full text-center text-sm text-muted hover:text-fg" onClick={() => { setStep('credentials'); setError(null); }}>
-            Use a different account
-          </button>
+          <div className="flex items-center justify-between gap-3">
+            <button type="button" className="text-sm text-muted hover:text-fg disabled:opacity-60" disabled={resending || resendIn > 0} onClick={() => void resendCode()}>
+              {resending ? 'Sending…' : resendIn > 0 ? `Resend code in ${resendIn}s` : 'Resend code'}
+            </button>
+            <button type="button" className="text-sm text-muted hover:text-fg" onClick={() => { setStep('credentials'); setError(null); setSentTo(null); }}>
+              Use a different account
+            </button>
+          </div>
         </form>
       )}
     </Card>
