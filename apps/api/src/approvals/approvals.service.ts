@@ -37,10 +37,27 @@ export const APPROVAL_PERMISSION: Record<ApprovalType, PermissionCode> = {
 /**
  * The Super Admin is the highest approving authority: when a Super Admin makes one of these requests it is
  * approved at once, without a second person (D-039). Money, credit and production go-live keep maker-checker.
+ * Partner set-up includes vendor settlement accounts: a Super Admin never waits for a checker on setup.
  */
-export const SUPER_ADMIN_DIRECT_TYPES: ReadonlySet<ApprovalType> = new Set<ApprovalType>(['ROLE_ASSIGNMENT', 'PARTNER_APPROVAL', 'PARTNER_CONFIG', 'PARTNER_PORTAL', 'PARTNER_REACTIVATION']);
+export const SUPER_ADMIN_DIRECT_TYPES: ReadonlySet<ApprovalType> = new Set<ApprovalType>([
+  'ROLE_ASSIGNMENT',
+  'PARTNER_APPROVAL',
+  'PARTNER_CONFIG',
+  'PARTNER_PORTAL',
+  'PARTNER_REACTIVATION',
+  'VENDOR_ACCOUNT',
+]);
+
+/**
+ * Set-up requests a Super Admin may also decide as the second officer (checker) — for requests another
+ * officer made. They still cannot approve their own request (maker-checker).
+ */
+export const SUPER_ADMIN_APPROVER_TYPES: ReadonlySet<ApprovalType> = new Set<ApprovalType>(SUPER_ADMIN_DIRECT_TYPES);
 
 export const isSuperAdmin = (actor: Actor) => actor.type === 'STAFF' && !!actor.roles?.includes('SUPER_ADMIN');
+
+/** A Super Admin holds the deciding authority for set-up types even if their role lacks the checker permission. */
+export const canSuperAdminDecide = (type: ApprovalType, actor: Actor) => SUPER_ADMIN_APPROVER_TYPES.has(type) && isSuperAdmin(actor);
 
 /** An approval granted directly by the Super Admin who made it has no separate checker. */
 export const approvedDirectly = (r: Pick<ApprovalRequest, 'status' | 'checkerId'>) => r.status === 'APPROVED' && !r.checkerId;
@@ -122,7 +139,7 @@ export class ApprovalsService {
     if (!request) throw new AppError('NOT_FOUND');
     if (request.status !== 'PENDING') throw new AppError('INVALID_STATE');
     const type = request.type as ApprovalType;
-    if (!checker.permissions?.includes(APPROVAL_PERMISSION[type])) throw new AppError('FORBIDDEN');
+    if (!canSuperAdminDecide(type, checker) && !checker.permissions?.includes(APPROVAL_PERMISSION[type])) throw new AppError('FORBIDDEN');
     if (request.makerId === checker.id) {
       await this.audit.record(checker, { action: 'approval.self_approval_blocked', resourceType: 'APPROVAL', resourceId: request.id, outcome: 'DENIED' });
       throw new AppError('MAKER_CHECKER_VIOLATION');
@@ -174,7 +191,7 @@ export class ApprovalsService {
       checker_comment: r.checkerComment,
       created_at: r.createdAt,
       decided_at: r.decidedAt,
-      can_decide: r.status === 'PENDING' && r.makerId !== actor.id && !!actor.permissions?.includes(APPROVAL_PERMISSION[r.type as ApprovalType]),
+      can_decide: r.status === 'PENDING' && r.makerId !== actor.id && (canSuperAdminDecide(r.type as ApprovalType, actor) || !!actor.permissions?.includes(APPROVAL_PERMISSION[r.type as ApprovalType])),
       payload: r.payload,
     }));
   }

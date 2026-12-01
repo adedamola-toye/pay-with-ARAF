@@ -399,9 +399,63 @@ describe('Sandbox scenarios and security controls', () => {
     expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
     expect(submitted.body.status).toBe('SANDBOX_ACTIVE');
     expect((await h.prisma.partnerConfiguration.findFirstOrThrow({ where: { partnerId: pid } })).status).toBe('ACTIVE');
-    // Vendor settlement accounts (where money is paid) still wait for a second officer.
+    // Partner set-up includes vendor settlement accounts: the Super Admin needs no checker for these either.
     const acctApproval = await h.prisma.approvalRequest.findFirstOrThrow({ where: { type: 'VENDOR_ACCOUNT', partnerId: pid } });
-    expect(acctApproval.status).toBe('PENDING');
+    expect(acctApproval.status).toBe('APPROVED');
+    expect(acctApproval.checkerId).toBeNull();
+    expect((await h.prisma.vendorSettlementAccount.findFirstOrThrow({ where: { vendor: { partnerId: pid } } })).status).toBe('ACTIVE');
+  }, 180_000);
+
+  it('a second Super Admin can decide an onboarding officer\'s partner and settlement-account requests', async () => {
+    // Regression: the SUPER_ADMIN role lacked partner.approve/vendor.approve, so an organisation with two
+    // Super Admins and no partner approving officer could not move onboarding past the maker's submission.
+    const onboarding = await staff(h, 'onboarding');
+    const superAdmin = await staff(h, 'superadmin');
+    const stamp = Date.now();
+    const created = await onboarding.post('/api/admin/partners', {
+      registered_name: 'Two Admins Commerce Ltd',
+      trading_name: 'TwoAdmins',
+      registration_number: `RC${910000 + (stamp % 89999)}`,
+      business_type: 'Limited liability company',
+      partner_type: 'MARKETPLACE',
+      website_url: 'http://localhost:3005',
+      business_address: '2 Admin Road, Lagos',
+      business_category: 'E-commerce marketplace',
+      contact_name: 'Bola Admin',
+      contact_email: `admin-${stamp}@twoadmins.example`,
+      contact_phone: '+2348022224444',
+      risk_classification: 'LOW',
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const pid = created.body.id as string;
+    await onboarding.post(`/api/admin/partners/${pid}/configuration`, {
+      min_transaction_naira: 20_000,
+      max_transaction_naira: 5_000_000,
+      permitted_products: ['MURABAHA_ASSET_FINANCING'],
+      permitted_tenors: [3, 6, 12],
+      eligible_categories: ['electronics'],
+      application_expiry_minutes: 1440,
+      order_reservation_minutes: 4320,
+      partial_financing_enabled: false,
+      annual_profit_rate_percent: 25,
+      allow_multiple_vendors: false,
+      settlement_arrangement: 'DIRECT_TO_VENDOR',
+      return_url_origins: ['http://localhost:3005'],
+    });
+    const vendor = await onboarding.post(`/api/admin/partners/${pid}/vendors`, { vendor_reference: 'VENDOR-001', name: 'Two Admins Vendor Ltd', categories: ['electronics'] });
+    await onboarding.post(`/api/admin/partners/${pid}/vendors/${vendor.body.id}/settlement-accounts`, { bank_code: '058', bank_name: 'Sandbox Bank', account_number: `012345${String(stamp % 10_000).padStart(4, '0')}`, account_name: 'TWO ADMINS VENDOR LTD' });
+    const submitted = await onboarding.post(`/api/admin/partners/${pid}/submit`, { comment: 'KYB complete' });
+    expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
+    expect(submitted.body.status).toBe('UNDER_REVIEW');
+
+    const pending = (await superAdmin.get(`/api/admin/approvals?status=PENDING&partner_id=${pid}`)).body as Array<{ id: string; type: string; can_decide: boolean }>;
+    expect(pending.map((a) => a.type).sort()).toEqual(['PARTNER_APPROVAL', 'VENDOR_ACCOUNT']);
+    expect(pending.every((a) => a.can_decide)).toBe(true);
+    for (const a of pending) {
+      const decided = await superAdmin.post(`/api/admin/approvals/${a.id}/decide`, { decision: 'APPROVE', comment: 'Verified by a second Super Admin' });
+      expect(decided.status, JSON.stringify(decided.body)).toBe(200);
+    }
+    expect((await superAdmin.get(`/api/admin/partners/${pid}`)).body.status).toBe('SANDBOX_ACTIVE');
   }, 180_000);
 
   it('merchant-provided details are pre-filled; the customer is only asked for what is missing', async () => {

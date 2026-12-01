@@ -6,6 +6,12 @@
   invitations, role changes, partner onboarding, configuration, portal settings and reactivation apply at once,
   recorded as approved by the Super Admin. Vendor settlement accounts, production go-live, credit and payments
   keep maker-checker. Admin portal wording follows ("Approve and provision", "Send invitation").
+### Fixed
+- A Super Admin's partner set-up never waits for a checker, including vendor settlement accounts: they apply at
+  once. A second Super Admin can also decide another officer's pending partner/vendor requests. Previously the
+  role lacked `partner.approve`/`vendor.approve`/`user.approve`, so an organisation with only Super Admins could
+  not move onboarding forward. Maker-checker still blocks deciding one's own request. Migration
+  `20261201120000_super_admin_partner_approver`.
 
 ## 0.8.0 — 2026-11-30
 ### Changed

@@ -80,8 +80,8 @@ export const BANK_ROLES: RoleDefinition[] = [
     code: 'SUPER_ADMIN',
     name: 'Super Administrator',
     scope: 'STAFF',
-    description: 'Platform administration and the highest approving authority for staff users and partner set-up: invites staff and sets roles, creates, configures and approves partners and their partner portal, with no second approval (D-039). Vendor settlement accounts and production go-live still need a checker. Deliberately has NO access to customer financial data and cannot approve credit or payments.',
-    permissions: ['partner.read', 'partner.create', 'partner.portal.configure', 'partner.production.request', 'vendor.manage', 'user.manage', 'integration.read', 'audit.read', 'report.read', 'policy.read'],
+    description: 'Platform administration and the highest approving authority for staff users and partner set-up: invites staff and sets roles, creates, configures and approves partners, their partner portal and vendor settlement accounts, with no second approval of their own request (D-039). A different Super Admin can also decide another officer’s set-up requests. Production go-live still needs a checker. Deliberately has NO access to customer financial data and cannot approve credit or payments.',
+    permissions: ['partner.read', 'partner.create', 'partner.approve', 'partner.portal.configure', 'partner.production.request', 'vendor.manage', 'vendor.approve', 'user.manage', 'user.approve', 'integration.read', 'audit.read', 'report.read', 'policy.read'],
   },
   {
     code: 'BUSINESS_ADMIN',

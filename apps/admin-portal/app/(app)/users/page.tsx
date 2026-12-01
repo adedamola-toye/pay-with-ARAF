@@ -33,7 +33,7 @@ function Users() {
       <PageHeader
         eyebrow="Platform"
         title="Users & roles"
-        description="Role changes and new staff invitations are proposed here and take effect only after an Information Security Officer (user.approve) approves them. You cannot change your own roles."
+        description="Role changes and new staff invitations are proposed here and take effect only after a second authorised officer (user.approve, e.g. an Information Security Officer or another Super Admin) approves them. A Super Admin's own invitation or role change applies at once. You cannot change your own roles."
         actions={<Button onClick={() => setRoleFor('new')}>{Icon.plus()} Invite staff</Button>}
       />
       <Tabs label="Users and roles" value={tab} onChange={setTab} tabs={[{ id: 'staff', label: 'Staff', count: state.data?.users.length }, { id: 'roles', label: 'Roles catalogue', count: state.data?.roles.length }]} />

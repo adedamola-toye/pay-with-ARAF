@@ -375,12 +375,14 @@ Requested by the business: the Super Admin must not be subject to a checker when
     primary contact is invited;
   - partner configuration changes (`PARTNER_CONFIG`);
   - partner portal settings (`PARTNER_PORTAL`);
-  - partner reactivation (`PARTNER_REACTIVATION`).
+  - partner reactivation (`PARTNER_REACTIVATION`);
+  - vendor settlement accounts (`VENDOR_ACCOUNT`) — part of partner set-up, so a Super Admin needs no checker.
 * Each is still written as an approval record, marked approved with no separate checker, and audited as
   `approval.approved_by_super_admin`. The Approvals inbox shows the Super Admin as the approver.
-* Other officers' requests of the same kinds still need a checker.
+* Other officers' requests of the same kinds still need a checker. A different Super Admin may be that
+  checker: the role holds `partner.approve`, `vendor.approve` and `user.approve` so set-up is never blocked
+  when an organisation has only Super Admins. Maker-checker still prevents deciding one's own request.
 * **Kept under maker-checker, even for a Super Admin:**
-  - vendor settlement accounts (where money is paid);
   - production go-live;
   - credit policy and review decisions;
   - vendor payments, refunds and backup-card charges.
