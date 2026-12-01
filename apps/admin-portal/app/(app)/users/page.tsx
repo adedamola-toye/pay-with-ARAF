@@ -126,14 +126,20 @@ function RoleDialog({ target, roles, onClose, onDone }: { target: Staff | 'new' 
     setEmail(''); setName(''); setTemp('');
   }, [target]);
   const sod = selected.includes('CREDIT_ANALYST') && selected.includes('CREDIT_RISK_REVIEWER');
+  // The Super Admin is the highest approving authority: their changes apply at once.
+  const direct = useSession().me.user.roles.includes('SUPER_ADMIN');
   return (
     <ActionDialog
       open={!!target}
       onClose={onClose}
       size="lg"
       title={isNew ? 'Invite a staff member' : `Change roles — ${target ? target.full_name : ''}`}
-      description={isNew ? 'Creates a role-assignment request. When approved, an invitation link is sent to the email address.' : 'Replaces the user’s roles once approved. The user’s sessions are revoked when the change takes effect.'}
-      confirmLabel="Submit for approval"
+      description={
+        direct
+          ? isNew ? 'As Super Admin, the invitation is sent straight away; no second approval is needed.' : 'As Super Admin, the roles change straight away. The user’s sessions are revoked.'
+          : isNew ? 'Creates a role-assignment request. When approved, an invitation link is sent to the email address.' : 'Replaces the user’s roles once approved. The user’s sessions are revoked when the change takes effect.'
+      }
+      confirmLabel={direct ? (isNew ? 'Send invitation' : 'Change roles') : 'Submit for approval'}
       reason={{ label: 'Reason / business justification', minLength: 5 }}
       validate={() => {
         if (!selected.length) return 'Select at least one role.';
@@ -143,13 +149,13 @@ function RoleDialog({ target, roles, onClose, onDone }: { target: Staff | 'new' 
         if (temp && (!t || t < 1 || t > 30)) return 'Temporary access must be 1–30 days.';
         return null;
       }}
-      onConfirm={(reason) => api.post<{ reference: string }>('/api/admin/users/role-requests', {
+      onConfirm={(reason) => api.post<{ reference: string; status: string }>('/api/admin/users/role-requests', {
         ...(isNew ? { email: email.trim(), full_name: name.trim() } : { user_id: (target as Staff).id }),
         roles: selected,
         ...(temp ? { temporary_days: toInt(temp) } : {}),
         reason,
       })}
-      successMessage={(r) => `Request ${r.reference} sent for approval`}
+      successMessage={(r) => (r.status === 'APPROVED' ? (isNew ? 'Invitation sent' : 'Roles changed') : `Request ${r.reference} sent for approval`)}
       onDone={onDone}
     >
       <div className="space-y-4">

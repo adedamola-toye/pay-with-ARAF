@@ -316,29 +316,26 @@ describe('Sandbox scenarios and security controls', () => {
     await c.post('/cancel');
   });
 
-  it('Super Admin configures the partner side; it changes only after a Partner Approving Officer approves', async () => {
+  it('Super Admin configures the partner side directly, as the highest approving authority', async () => {
     const p = await onboardPartner(h, { name: 'PortalCfgMall' });
     const superAdmin = await staff(h, 'superadmin');
     const onboarding = await staff(h, 'onboarding');
-    const checker = await staff(h, 'partner.approver');
     const settings = {
       modules: { applications: true, release: true, settlements: false, integration: true, team: true, exports: false },
       checkout_button: { theme: 'gold', show_amount: true },
       max_users: 1,
       support: { email: 'partners@araf.ng', phone: '+2348000000000' },
     };
-    // Only the Super Admin may propose; invalid settings are refused.
+    // Only the Super Admin may change them; invalid settings are refused.
     expect((await onboarding.post(`/api/admin/partners/${p.id}/portal-settings`, settings)).body.error.code).toBe('FORBIDDEN');
     expect((await superAdmin.post(`/api/admin/partners/${p.id}/portal-settings`, { ...settings, max_users: 0 })).body.error.code).toBe('VALIDATION_FAILED');
-    const proposed = await superAdmin.post(`/api/admin/partners/${p.id}/portal-settings`, settings);
-    expect(proposed.status, JSON.stringify(proposed.body)).toBe(201);
-    // Nothing changes for the partner yet.
-    expect((await p.portal.get('/api/partner-portal/settlements')).status).toBe(200);
-    const pending = ((await checker.get('/api/admin/approvals?status=PENDING')).body as Array<{ id: string; type: string; partner_id: string }>).find((x) => x.type === 'PARTNER_PORTAL' && x.partner_id === p.id)!;
-    // The Super Admin cannot approve (no checker permission).
-    expect((await superAdmin.post(`/api/admin/approvals/${pending.id}/decide`, { decision: 'APPROVE', comment: 'self' })).status).toBe(403);
-    const ok = await checker.post(`/api/admin/approvals/${pending.id}/decide`, { decision: 'APPROVE', comment: 'Portal settings agreed with the partner' });
-    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    const applied = await superAdmin.post(`/api/admin/partners/${p.id}/portal-settings`, settings);
+    expect(applied.status, JSON.stringify(applied.body)).toBe(201);
+    // No second approval: the change is recorded as approved by the Super Admin and applies at once.
+    expect(applied.body.status).toBe('APPLIED');
+    const rec = await h.prisma.approvalRequest.findFirstOrThrow({ where: { reference: applied.body.approval_reference } });
+    expect(rec).toMatchObject({ status: 'APPROVED', checkerId: null });
+    expect(await h.prisma.auditLog.count({ where: { action: 'approval.approved_by_super_admin', resourceId: p.id } })).toBeGreaterThan(0);
     // Switched-off sections disappear for every partner user, whatever their role.
     const me = (await p.portal.get('/api/auth/partner/me')).body;
     expect(me.user.permissions).not.toContain('p.settlement.read');
@@ -351,6 +348,60 @@ describe('Sandbox scenarios and security controls', () => {
     expect((await p.portal.post('/api/partner-portal/team/invitations', { email: `ops-${Date.now()}@portalcfg.example`, full_name: 'Ops User', role: 'PARTNER_FULFILMENT' })).body.error.code).toBe('PARTNER_USER_LIMIT_REACHED');
     const detail = (await superAdmin.get(`/api/admin/partners/${p.id}`)).body;
     expect(detail.portal).toMatchObject({ configured: true, pending: null, active: { max_users: 1 } });
+  }, 180_000);
+
+  it('Super Admin invites staff and onboards partners without a checker; other officers still need one', async () => {
+    const superAdmin = await staff(h, 'superadmin');
+    // Staff invitation: applied at once.
+    const email = `new.officer.${Date.now()}@sandbox.altbank.example`;
+    const invited = await superAdmin.post('/api/admin/users/role-requests', { email, full_name: 'New Officer', roles: ['CREDIT_ANALYST'], reason: 'Joining the credit team' });
+    expect(invited.status, JSON.stringify(invited.body)).toBe(201);
+    expect(invited.body.status).toBe('APPROVED');
+    expect(await h.prisma.userInvitation.count({ where: { email, acceptedAt: null } })).toBe(1);
+    // Still no changing one's own roles.
+    const self = (await superAdmin.get('/api/auth/admin/me')).body.user.id as string;
+    expect((await superAdmin.post('/api/admin/users/role-requests', { user_id: self, roles: ['SUPER_ADMIN', 'FINANCE_OFFICER'], reason: 'Self escalation' })).body.error.code).toBe('MAKER_CHECKER_VIOLATION');
+    // Partner onboarding: the Super Admin's submission is approved and provisioned in sandbox straight away.
+    const created = await superAdmin.post('/api/admin/partners', {
+      registered_name: 'Direct Mall Commerce Ltd',
+      trading_name: 'DirectMall',
+      registration_number: `RC${900000 + (Date.now() % 99999)}`,
+      business_type: 'Limited liability company',
+      partner_type: 'MARKETPLACE',
+      website_url: 'http://localhost:3005',
+      business_address: '1 Direct Road, Lagos',
+      business_category: 'E-commerce marketplace',
+      contact_name: 'Ngozi Direct',
+      contact_email: `admin-${Date.now()}@directmall.example`,
+      contact_phone: '+2348011113333',
+      risk_classification: 'LOW',
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const pid = created.body.id as string;
+    const cfg = await superAdmin.post(`/api/admin/partners/${pid}/configuration`, {
+      min_transaction_naira: 20_000,
+      max_transaction_naira: 5_000_000,
+      permitted_products: ['MURABAHA_ASSET_FINANCING'],
+      permitted_tenors: [3, 6, 12],
+      eligible_categories: ['electronics'],
+      application_expiry_minutes: 1440,
+      order_reservation_minutes: 4320,
+      partial_financing_enabled: false,
+      annual_profit_rate_percent: 25,
+      allow_multiple_vendors: false,
+      settlement_arrangement: 'DIRECT_TO_VENDOR',
+      return_url_origins: ['http://localhost:3005'],
+    });
+    expect(cfg.status, JSON.stringify(cfg.body)).toBe(201);
+    const vendor = await superAdmin.post(`/api/admin/partners/${pid}/vendors`, { vendor_reference: 'VENDOR-001', name: 'Direct Vendor Ltd', categories: ['electronics'] });
+    await superAdmin.post(`/api/admin/partners/${pid}/vendors/${vendor.body.id}/settlement-accounts`, { bank_code: '058', bank_name: 'Sandbox Bank', account_number: '0123456799', account_name: 'DIRECT VENDOR LTD' });
+    const submitted = await superAdmin.post(`/api/admin/partners/${pid}/submit`, { comment: 'KYB complete' });
+    expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
+    expect(submitted.body.status).toBe('SANDBOX_ACTIVE');
+    expect((await h.prisma.partnerConfiguration.findFirstOrThrow({ where: { partnerId: pid } })).status).toBe('ACTIVE');
+    // Vendor settlement accounts (where money is paid) still wait for a second officer.
+    const acctApproval = await h.prisma.approvalRequest.findFirstOrThrow({ where: { type: 'VENDOR_ACCOUNT', partnerId: pid } });
+    expect(acctApproval.status).toBe('PENDING');
   }, 180_000);
 
   it('merchant-provided details are pre-filled; the customer is only asked for what is missing', async () => {

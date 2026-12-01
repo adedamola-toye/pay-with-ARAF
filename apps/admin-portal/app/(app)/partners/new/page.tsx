@@ -8,6 +8,7 @@ import { useApi } from '@/lib/hooks';
 import { ActionDialog, ErrorAlert, Guard, Mono } from '@/components/common';
 import { ConfigForm, ConfigSummary, PartnerDetailsForm, VendorManager, type PartnerDetail } from '@/components/partner-forms';
 import { api } from '@/lib/api';
+import { useSession } from '@/lib/session';
 import { Icon } from '@/components/icons';
 
 const STEPS = [
@@ -26,6 +27,8 @@ function Wizard() {
   const [step, setStep] = useState(0);
   const [partnerId, setPartnerId] = useState<string | null>(null);
   const [submitOpen, setSubmitOpen] = useState(false);
+  // The Super Admin is the highest approving authority: their submission is approved at once.
+  const direct = useSession().me.user.roles.includes('SUPER_ADMIN');
   const partner = useApi<PartnerDetail>(partnerId ? `/api/admin/partners/${partnerId}` : null);
   useEffect(() => {
     document.title = 'Onboard partner · Pay with ARAF admin';
@@ -104,10 +107,12 @@ function Wizard() {
             <div className="p-5">{proposed ? <ConfigSummary c={proposed} /> : <Alert tone="warning">No proposed configuration — go back to step 2.</Alert>}</div>
           </Card>
           <Card className="lg:col-span-2">
-            <CardHeader title="Submit for approval" />
+            <CardHeader title={direct ? 'Approve and provision' : 'Submit for approval'} />
             <div className="space-y-4 p-5">
               <p className="text-sm text-muted">
-                Submitting moves the partner to <strong>Under review</strong> and creates a Partner onboarding request in the Approvals inbox. A Partner Approving Officer approves, rejects or requests more information. On approval, the sandbox environment is provisioned and the primary contact is invited.
+                {direct ? (
+                  <>As Super Admin, your approval is final: the configuration becomes active, the sandbox environment is provisioned and the primary contact is invited straight away. No second approval is needed.</>
+                ) : (<>Submitting moves the partner to <strong>Under review</strong> and creates a Partner onboarding request in the Approvals inbox. A Partner Approving Officer approves, rejects or requests more information. On approval, the sandbox environment is provisioned and the primary contact is invited.</>)}
               </p>
               <ul className="space-y-1 text-sm">
                 <li className="flex items-center gap-2">{proposed ? <span className="text-success">{Icon.check()}</span> : <span className="text-danger">{Icon.x()}</span>} Proposed configuration</li>
@@ -116,7 +121,7 @@ function Wizard() {
               {partner.error ? <ErrorAlert error={partner.error} /> : null}
               <div className="flex justify-between gap-2">
                 <Button variant="secondary" onClick={() => setStep(2)}>Back</Button>
-                <Button variant="gold" onClick={() => setSubmitOpen(true)} disabled={!proposed || !hasAccount || !['DRAFT', 'ADDITIONAL_INFORMATION_REQUIRED'].includes(p.status)}>Submit for approval</Button>
+                <Button variant="gold" onClick={() => setSubmitOpen(true)} disabled={!proposed || !hasAccount || !['DRAFT', 'ADDITIONAL_INFORMATION_REQUIRED'].includes(p.status)}>{direct ? 'Approve and provision' : 'Submit for approval'}</Button>
               </div>
             </div>
           </Card>
@@ -127,12 +132,12 @@ function Wizard() {
         <ActionDialog
           open={submitOpen}
           onClose={() => setSubmitOpen(false)}
-          title={`Submit ${p.trading_name} for approval`}
-          confirmLabel="Submit"
+          title={direct ? `Approve ${p.trading_name}` : `Submit ${p.trading_name} for approval`}
+          confirmLabel={direct ? 'Approve and provision' : 'Submit'}
           tone="gold"
-          reason={{ label: 'Comment for the checker', optional: true, hint: 'Optional — e.g. KYB documents verified.' }}
+          reason={{ label: direct ? 'Approval note' : 'Comment for the checker', optional: true, hint: 'Optional — e.g. KYB documents verified.' }}
           onConfirm={(comment) => api.post(`/api/admin/partners/${p.id}/submit`, comment ? { comment } : {})}
-          successMessage="Submitted — awaiting checker approval"
+          successMessage={(r: { status?: string }) => (r.status === 'SANDBOX_ACTIVE' ? 'Approved — sandbox provisioned and contact invited' : 'Submitted — awaiting checker approval')}
           onDone={() => router.push(`/partners/${p.id}`)}
         />
       )}

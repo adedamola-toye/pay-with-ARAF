@@ -25,7 +25,8 @@ export interface PortalView {
  * Approving Officer approves in the Approvals inbox before anything changes for the partner.
  */
 export function PartnerPortalSettings({ partnerId, partnerName, view, onChanged }: { partnerId: string; partnerName: string; view: PortalView; onChanged: () => void }) {
-  const { can } = useSession();
+  const { can, me } = useSession();
+  const direct = me.user.roles.includes('SUPER_ADMIN');
   const canEdit = can('partner.portal.configure');
   const base = view.pending?.settings ?? view.active;
   const [s, setS] = useState<PortalSettings>(base);
@@ -39,11 +40,11 @@ export function PartnerPortalSettings({ partnerId, partnerName, view, onChanged 
     setBusy(true);
     setError(null);
     try {
-      const r = await api.post<{ approval_reference: string }>(`/api/admin/partners/${partnerId}/portal-settings`, {
+      const r = await api.post<{ approval_reference: string; status: string }>(`/api/admin/partners/${partnerId}/portal-settings`, {
         ...s,
         support: { email: s.support.email?.trim() || null, phone: s.support.phone?.trim() || null },
       });
-      toast(`Proposed (${r.approval_reference}) — awaiting a Partner Approving Officer`);
+      toast(r.status === 'APPLIED' ? 'Settings applied' : `Proposed (${r.approval_reference}) — awaiting a Partner Approving Officer`);
       onChanged();
     } catch (err) {
       setError(err);
@@ -117,7 +118,7 @@ export function PartnerPortalSettings({ partnerId, partnerName, view, onChanged 
             <div className="flex items-center justify-between gap-3 border-t border-border pt-4">
               <p className="text-xs text-muted">{view.last_approved ? `Current settings approved ${formatDateTime(view.last_approved.decided_at)} (${view.last_approved.reference}).` : 'The partner currently uses the Bank defaults.'}</p>
               <Button type="submit" loading={busy} disabled={!!view.pending}>
-                Propose these settings for approval
+                {direct ? 'Apply these settings' : 'Propose these settings for approval'}
               </Button>
             </div>
           )}

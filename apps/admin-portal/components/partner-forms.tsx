@@ -183,6 +183,7 @@ function TagInput({ id, value, onChange, describedBy, placeholder }: { id: strin
 }
 
 export function ConfigForm({ partnerId, base, domains, partnerStatus, onSaved, onCancel }: { partnerId: string; base?: PartnerConfig; domains?: PartnerDetail['domains']; partnerStatus: string; onSaved: (c: PartnerConfig) => void; onCancel?: () => void }) {
+  const direct = useSession().me.user.roles.includes('SUPER_ADMIN');
   const [min, setMin] = useState(base ? String(base.min_transaction_kobo / 100) : '20000');
   const [max, setMax] = useState(base ? String(base.max_transaction_kobo / 100) : '5000000');
   const [tenors, setTenors] = useState<number[]>(base?.permitted_tenors ?? [3, 6, 12]);
@@ -239,7 +240,7 @@ export function ConfigForm({ partnerId, base, domains, partnerStatus, onSaved, o
         settlement_arrangement: settlement,
         return_url_origins: originList,
       });
-      toast(live ? `Configuration v${r.version} proposed — awaiting checker approval` : `Configuration v${r.version} saved as proposed`);
+      toast(live ? (r.status === 'ACTIVE' ? `Configuration v${r.version} is now active` : `Configuration v${r.version} proposed — awaiting checker approval`) : `Configuration v${r.version} saved as proposed`);
       onSaved(r);
     } catch (err) {
       setError(err);
@@ -250,7 +251,7 @@ export function ConfigForm({ partnerId, base, domains, partnerStatus, onSaved, o
 
   return (
     <form onSubmit={submit} noValidate className="space-y-6">
-      {live && <Alert tone="info" title="Maker–checker change">This partner is live. Your configuration is created as a new version and only becomes active when a Partner Approving Officer approves it.</Alert>}
+      {live && (direct ? <Alert tone="info" title="Applies straight away">This partner is live. As Super Admin, your new configuration version becomes active as soon as you save it.</Alert> : <Alert tone="info" title="Maker–checker change">This partner is live. Your configuration is created as a new version and only becomes active when a Partner Approving Officer approves it.</Alert>)}
       <fieldset className="grid gap-4 sm:grid-cols-2">
         <legend className="mb-2 text-sm font-semibold text-fg">Transaction limits</legend>
         <Field label="Minimum transaction (₦)" required error={show('min_transaction_naira')} hint={minN ? formatNaira(minN * 100, { noKobo: true }) : undefined}>

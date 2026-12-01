@@ -34,6 +34,17 @@ export const APPROVAL_PERMISSION: Record<ApprovalType, PermissionCode> = {
   BACKUP_CARD_CHARGE: 'payment.approve',
 };
 
+/**
+ * The Super Admin is the highest approving authority: when a Super Admin makes one of these requests it is
+ * approved at once, without a second person (D-039). Money, credit and production go-live keep maker-checker.
+ */
+export const SUPER_ADMIN_DIRECT_TYPES: ReadonlySet<ApprovalType> = new Set<ApprovalType>(['ROLE_ASSIGNMENT', 'PARTNER_APPROVAL', 'PARTNER_CONFIG', 'PARTNER_PORTAL', 'PARTNER_REACTIVATION']);
+
+export const isSuperAdmin = (actor: Actor) => actor.type === 'STAFF' && !!actor.roles?.includes('SUPER_ADMIN');
+
+/** An approval granted directly by the Super Admin who made it has no separate checker. */
+export const approvedDirectly = (r: Pick<ApprovalRequest, 'status' | 'checkerId'>) => r.status === 'APPROVED' && !r.checkerId;
+
 export interface ApprovalHandler {
   /** Runs inside the approval transaction when the checker approves. */
   onApprove(tx: Tx, request: ApprovalRequest, checker: Actor): Promise<void>;
@@ -83,7 +94,26 @@ export class ApprovalsService {
       },
     });
     await this.audit.record(maker, { action: 'approval.requested', resourceType: input.resourceType, resourceId: input.resourceId, partnerId: input.partnerId, after: { type: input.type, reference }, reason: input.comment }, tx);
+    if (SUPER_ADMIN_DIRECT_TYPES.has(input.type) && isSuperAdmin(maker)) return this.approveDirectly(tx, req, maker);
     return req;
+  }
+
+  /** Super Admin: apply the request now, in the same transaction, and record it as approved by them. */
+  private async approveDirectly(tx: Tx, req: ApprovalRequest, superAdmin: Actor) {
+    const handler = this.handlers.get(req.type as ApprovalType);
+    // Work after commit cannot run inside the caller's transaction; no direct type needs it.
+    if (!handler || handler.afterApprove) throw new AppError('INTERNAL_ERROR');
+    const approved = await tx.approvalRequest.update({
+      where: { id: req.id },
+      data: { status: 'APPROVED', checkerComment: 'Approved directly by the Super Admin (highest approving authority).', decidedAt: new Date() },
+    });
+    await handler.onApprove(tx, approved, superAdmin);
+    await this.audit.record(
+      superAdmin,
+      { action: 'approval.approved_by_super_admin', resourceType: req.resourceType, resourceId: req.resourceId, partnerId: req.partnerId, reason: req.makerComment ?? undefined, approvalRef: req.reference, after: { type: req.type } },
+      tx,
+    );
+    return approved;
   }
 
   async decide(id: string, decision: 'APPROVE' | 'REJECT', comment: string, checker: Actor) {
@@ -139,7 +169,8 @@ export class ApprovalsService {
       maker_id: r.makerId,
       is_maker: r.makerId === actor.id,
       maker_comment: r.makerComment,
-      checker: r.checkerId ? users.get(r.checkerId) ?? r.checkerId : null,
+      checker: r.checkerId ? users.get(r.checkerId) ?? r.checkerId : approvedDirectly(r) ? `${users.get(r.makerId) ?? r.makerId} (Super Admin)` : null,
+      approved_directly: approvedDirectly(r),
       checker_comment: r.checkerComment,
       created_at: r.createdAt,
       decided_at: r.decidedAt,

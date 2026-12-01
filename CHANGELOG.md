@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.1 — 2026-12-01
+### Changed
+- The Super Admin is the highest approving authority for staff users and partner set-up (D-039): staff
+  invitations, role changes, partner onboarding, configuration, portal settings and reactivation apply at once,
+  recorded as approved by the Super Admin. Vendor settlement accounts, production go-live, credit and payments
+  keep maker-checker. Admin portal wording follows ("Approve and provision", "Send invitation").
+
 ## 0.8.0 — 2026-11-30
 ### Changed
 - No core-banking integration (D-038):

@@ -23,6 +23,8 @@ type Act = 'submit' | 'suspend' | 'reactivate' | 'production' | null;
 function Partner() {
   const { id } = useParams<{ id: string }>();
   const { me, can } = useSession();
+  // The Super Admin is the highest approving authority: their partner set-up actions apply at once.
+  const direct = me.user.roles.includes('SUPER_ADMIN');
   const state = useApi<PartnerDetail>(`/api/admin/partners/${id}`);
   const [tab, setTab] = useState('overview');
   const [act, setAct] = useState<Act>(null);
@@ -51,7 +53,7 @@ function Partner() {
         description={<><Mono>{p.partner_code}</Mono> · {p.registered_name} · {humanize(p.partner_type)} · onboarded {formatDate(p.created_at)}</>}
         actions={
           <>
-            {canSubmit && <Button variant="gold" onClick={() => setAct('submit')}>Submit for approval</Button>}
+            {canSubmit && <Button variant="gold" onClick={() => setAct('submit')}>{direct ? 'Approve and provision' : 'Submit for approval'}</Button>}
             {canProduction && <Button variant="secondary" onClick={() => setAct('production')}>{Icon.lock()} Request production</Button>}
             {canReactivate && <Button variant="secondary" onClick={() => setAct('reactivate')}>Request reactivation</Button>}
             {canSuspend && <Button variant="danger" onClick={() => setAct('suspend')}>Suspend</Button>}
@@ -129,7 +131,7 @@ function Partner() {
             <div className="space-y-6">
               <Section title="Status actions">
                 <div className="space-y-3 text-sm">
-                  <StatusAction show={['DRAFT', 'ADDITIONAL_INFORMATION_REQUIRED'].includes(p.status)} allowed={can('partner.create')} label="Submit for approval" perm="partner.create" onClick={() => setAct('submit')} help="Requires a proposed configuration and a settlement account." />
+                  <StatusAction show={['DRAFT', 'ADDITIONAL_INFORMATION_REQUIRED'].includes(p.status)} allowed={can('partner.create')} label={direct ? 'Approve and provision' : 'Submit for approval'} perm="partner.create" onClick={() => setAct('submit')} help="Requires a proposed configuration and a settlement account." />
                   <StatusAction show={['SANDBOX_ACTIVE', 'PRODUCTION_PENDING', 'PRODUCTION_ACTIVE'].includes(p.status)} allowed={can('partner.suspend')} label="Suspend partner" perm="partner.suspend" onClick={() => setAct('suspend')} help="Takes effect immediately; API credentials are suspended." danger />
                   <StatusAction show={p.status === 'SUSPENDED'} allowed={can('partner.suspend')} label="Request reactivation" perm="partner.suspend" onClick={() => setAct('reactivate')} help="Creates a reactivation request for a checker." />
                   <StatusAction show={p.status === 'SANDBOX_ACTIVE'} allowed={can('partner.production.request')} label="Request production activation" perm="partner.production.request" onClick={() => setAct('production')} help="Approval is locked while live operations are disabled." />
@@ -288,9 +290,9 @@ function Partner() {
         )}
       </div>
 
-      <ActionDialog open={act === 'submit'} onClose={() => setAct(null)} title={`Submit ${p.trading_name} for approval`} confirmLabel="Submit" tone="gold" reason={{ label: 'Comment for the checker', optional: true }} onConfirm={(c) => api.post(`/api/admin/partners/${p.id}/submit`, c ? { comment: c } : {})} successMessage="Submitted — awaiting checker approval" onDone={state.reload} />
+      <ActionDialog open={act === 'submit'} onClose={() => setAct(null)} title={direct ? `Approve ${p.trading_name}` : `Submit ${p.trading_name} for approval`} description={direct ? 'As Super Admin, your approval is final: the sandbox is provisioned and the primary contact invited straight away.' : undefined} confirmLabel={direct ? 'Approve and provision' : 'Submit'} tone="gold" reason={{ label: direct ? 'Approval note' : 'Comment for the checker', optional: true }} onConfirm={(c) => api.post<{ status: string }>(`/api/admin/partners/${p.id}/submit`, c ? { comment: c } : {})} successMessage={(r) => (r.status === 'SANDBOX_ACTIVE' ? 'Approved — sandbox provisioned and contact invited' : 'Submitted — awaiting checker approval')} onDone={state.reload} />
       <ActionDialog open={act === 'suspend'} onClose={() => setAct(null)} title={`Suspend ${p.trading_name}`} description="New checkouts are refused and the partner’s API credentials are suspended immediately. Reactivation needs a checker." confirmLabel="Suspend partner" tone="danger" irreversible reason={{ label: 'Reason for suspension', minLength: 3 }} onConfirm={(r) => api.post(`/api/admin/partners/${p.id}/suspend`, { reason: r })} successMessage="Partner suspended" onDone={state.reload} />
-      <ActionDialog open={act === 'reactivate'} onClose={() => setAct(null)} title={`Request reactivation of ${p.trading_name}`} description="Creates a reactivation request in the Approvals inbox. The partner returns to its previous active environment once approved." confirmLabel="Request reactivation" reason={{ label: 'Justification', minLength: 3 }} onConfirm={(c) => api.post(`/api/admin/partners/${p.id}/reactivation-request`, { comment: c })} successMessage="Reactivation requested — awaiting checker" onDone={state.reload} />
+      <ActionDialog open={act === 'reactivate'} onClose={() => setAct(null)} title={direct ? `Reactivate ${p.trading_name}` : `Request reactivation of ${p.trading_name}`} description={direct ? 'As Super Admin, the partner returns to its previous active environment straight away.' : 'Creates a reactivation request in the Approvals inbox. The partner returns to its previous active environment once approved.'} confirmLabel={direct ? 'Reactivate' : 'Request reactivation'} reason={{ label: 'Justification', minLength: 3 }} onConfirm={(c) => api.post(`/api/admin/partners/${p.id}/reactivation-request`, { comment: c })} successMessage={(r: { requested?: boolean }) => (r.requested === false ? 'Partner reactivated' : 'Reactivation requested — awaiting checker')} onDone={state.reload} />
       <ActionDialog
         open={act === 'production'}
         onClose={() => setAct(null)}

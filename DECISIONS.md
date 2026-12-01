@@ -206,7 +206,7 @@ domain. Partner API on `api.araf.ng`, portals on `partners.` / `developers.`, ad
 cookie domain). See DEPLOYMENT.md → Domains. **Open:** domain registration under the Bank's name and
 the hosting platform choice (Technology).
 
-### D-030 — The partner side is configured by the Super Admin (maker-checker)
+### D-030 — The partner side is configured by the Super Admin (maker-checker; superseded in part by D-039)
 Requested 2026-11-26. For each partner the Super Administrator sets what the partner sees on
 partners.araf.ng: which sections are available (applications, ready for release, settlements,
 integration, team, report exports — dashboard and security always on), the checkout button style
@@ -366,6 +366,26 @@ Decided by the business ("We are not putting Core banking"; booking and vendor p
   - Repayments are collected by the Remita direct debit on the AltBank account, with the backup card (D-037)
     when it is not funded. Remita therefore moves into the pilot.
   - Portfolio balances and missed-payment detection come from the Bank's own books, outside Pay with ARAF.
+
+### D-039 — The Super Admin is the highest approving authority for users and partners
+Requested by the business: the Super Admin must not be subject to a checker when creating users or partners.
+* When a Super Admin makes one of these requests it is approved at once, with no second person:
+  - staff invitations and role changes (`ROLE_ASSIGNMENT`);
+  - partner onboarding (`PARTNER_APPROVAL`): the configuration becomes active, the sandbox is provisioned and the
+    primary contact is invited;
+  - partner configuration changes (`PARTNER_CONFIG`);
+  - partner portal settings (`PARTNER_PORTAL`);
+  - partner reactivation (`PARTNER_REACTIVATION`).
+* Each is still written as an approval record, marked approved with no separate checker, and audited as
+  `approval.approved_by_super_admin`. The Approvals inbox shows the Super Admin as the approver.
+* Other officers' requests of the same kinds still need a checker.
+* **Kept under maker-checker, even for a Super Admin:**
+  - vendor settlement accounts (where money is paid);
+  - production go-live;
+  - credit policy and review decisions;
+  - vendor payments, refunds and backup-card charges.
+* A Super Admin still cannot change their own roles.
+* The Super Admin still has no access to customer financial data.
 
 ### D-025 — Business owners: 10% of turnover, assessed automatically (PROPOSED)
 Business owners are now assessed by the engine: existing obligations plus the proposed instalment
