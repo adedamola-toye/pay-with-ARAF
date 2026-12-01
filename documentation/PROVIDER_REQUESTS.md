@@ -83,7 +83,7 @@ Paystack key as 6b.
 **Why:** credit decisions are made in ARAF.
 
 **Ask for:**
-- Review and merge branch `claude/pay-with-araf-connection` in `pmtoje/ARAF` (includes migration 062 and the
+- Review and merge branch `claude/pay-with-araf-connection` in `pmtoje/ARAF` (includes migration 066 and the
   CAD booking and payment steps), then deploy.
 - ARAF's production URL and which branch deploys it.
 - A shared integration secret (at least 32 characters, from the secrets manager), set on both sides.
