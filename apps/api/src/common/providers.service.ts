@@ -165,7 +165,11 @@ export class ProvidersService {
     }
     if (config.PAYSTACK_MODE === 'connected' && config.PAYSTACK_SECRET_KEY) {
       this.connected.cards = new PaystackCardProvider({ secretKey: config.PAYSTACK_SECRET_KEY, baseUrl: config.PAYSTACK_BASE_URL });
-      this.connected.nameEnquiry = new PaystackNameEnquiryProvider({ secretKey: config.PAYSTACK_SECRET_KEY, baseUrl: config.PAYSTACK_BASE_URL });
+      // Real bank name enquiry only in production. Sandbox keeps the simulator so demo/test
+      // settlement accounts (e.g. 058/0123456781) can verify without a live bank match.
+      if (config.PLATFORM_ENVIRONMENT === 'PRODUCTION') {
+        this.connected.nameEnquiry = new PaystackNameEnquiryProvider({ secretKey: config.PAYSTACK_SECRET_KEY, baseUrl: config.PAYSTACK_BASE_URL });
+      }
     }
     if (config.PERICULUM_MODE === 'connected' && config.PERICULUM_CLIENT_ID && config.PERICULUM_CLIENT_SECRET) {
       this.connected.periculum = new PericulumHttpProvider({
