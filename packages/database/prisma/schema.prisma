@@ -470,9 +470,141 @@ model Customer {
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
   accounts          CustomerAccount[]
+  /// Persistent ARAF identity (spec: Customer Registration). Null only for legacy rows not yet reconciled.
+  customerCode      String?   @unique // ARAF-C-XXXXXXXX
+  accountStatus     String    @default("ACTIVE") // ACTIVE | SUSPENDED | CLOSED
+  registeredAt      DateTime?
+  middleName        String?
+  /// Identity-linked phone from the BVN record (AES-GCM, AAD customer-phone:<id>); the OTP channel for dashboard login.
+  phoneEncrypted    String?
+  authProfile       CustomerAuthProfile?
+  acquisition       CustomerAcquisition?
+  merchantLinks     CustomerMerchantRelationship[]
 
   @@unique([environment, bvnHash])
   @@map("customers")
+}
+
+/// Credentials for the customer dashboard. Passwordless (BVN-phone OTP) is always available; a password is optional.
+model CustomerAuthProfile {
+  id             String    @id @default(uuid())
+  customerId     String    @unique
+  customer       Customer  @relation(fields: [customerId], references: [id])
+  passwordHash   String?
+  failedAttempts Int       @default(0)
+  lockedUntil    DateTime?
+  lastLoginAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@map("customer_auth_profiles")
+}
+
+/// Original acquisition source. Written once per customer and never overwritten by later merchants.
+model CustomerAcquisition {
+  id                      String   @id @default(uuid())
+  customerId              String   @unique
+  customer                Customer @relation(fields: [customerId], references: [id])
+  environment             Environment
+  partnerId               String
+  originCheckoutSessionId String
+  channel                 String   @default("MERCHANT_CHECKOUT")
+  firstApplicationId      String
+  firstBookedApplicationId String?
+  registeredAt            DateTime @default(now())
+
+  @@index([partnerId, environment, registeredAt])
+  @@map("customer_acquisitions")
+}
+
+/// Which merchants a customer has transacted with (drives merchant-level isolation and returning-customer metrics).
+model CustomerMerchantRelationship {
+  id                  String   @id @default(uuid())
+  customerId          String
+  customer            Customer @relation(fields: [customerId], references: [id])
+  partnerId           String
+  environment         Environment
+  firstApplicationId  String
+  firstSeenAt         DateTime @default(now())
+  lastSeenAt          DateTime @default(now())
+
+  @@unique([customerId, partnerId, environment])
+  @@index([partnerId, environment])
+  @@map("customer_merchant_relationships")
+}
+
+/// Browser session for the customer dashboard (separate from the checkout-bound CustomerSession).
+model CustomerPortalSession {
+  id             String    @id @default(uuid())
+  customerId     String
+  tokenHash      String    @unique
+  csrfTokenHash  String
+  authMethod     String // CHECKOUT_OTP | LOGIN_OTP | PASSWORD
+  createdAt      DateTime  @default(now())
+  lastActivityAt DateTime  @default(now())
+  expiresAt      DateTime
+  revokedAt      DateTime?
+
+  @@index([customerId])
+  @@map("customer_portal_sessions")
+}
+
+/// Passwordless dashboard login challenge (OTP to the BVN-linked phone). Never reveals whether an account exists.
+model CustomerLoginChallenge {
+  id           String    @id @default(uuid())
+  environment  Environment
+  customerId   String? // null when the identifier matched nothing: the response is identical
+  identifierHash String
+  codeHash     String
+  attempts     Int       @default(0)
+  expiresAt    DateTime
+  consumedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([identifierHash, createdAt])
+  @@map("customer_login_challenges")
+}
+
+/// Exact text of a document the customer can accept (registration terms, privacy notice, sign-off declaration...).
+model DocumentVersion {
+  id          String   @id @default(uuid())
+  docType     String // REGISTRATION_TERMS | PRIVACY_NOTICE | APPLICATION_DECLARATION
+  version     String
+  content     String
+  contentHash String
+  createdAt   DateTime @default(now())
+
+  @@unique([docType, version])
+  @@map("document_versions")
+}
+
+/// Immutable evidence of an electronic acceptance. A DB trigger forbids UPDATE and DELETE.
+model AcceptanceRecord {
+  id               String   @id @default(uuid())
+  reference        String   @unique
+  environment      Environment
+  customerId       String
+  applicationId    String?
+  checkoutSessionId String?
+  acceptanceType   String // REGISTRATION | APPLICATION_SIGNOFF
+  documentType     String
+  documentVersion  String
+  documentHash     String
+  /// Verbatim snapshot of what was accepted (terms text, or the application summary JSON).
+  snapshot         String
+  authMethod       String
+  otpReference     String?
+  sessionRef       String?
+  policyVersion    String?
+  status           String   @default("ACCEPTED")
+  ipAddress        String?
+  userAgent        String?
+  recordHash       String // sha256 over the canonical fields: tamper evidence
+  acceptedAt       DateTime @default(now())
+
+  @@index([customerId])
+  @@index([applicationId])
+  @@map("acceptance_records")
 }
 
 model CustomerAccount {

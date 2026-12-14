@@ -38,6 +38,7 @@ export function TrackingStep() {
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={TONE[view.status.tone] ?? 'neutral'}>{view.status.label}</Badge>
           <span className="text-xs text-subtle">Updates automatically</span>
+          <DashboardButton />
         </div>
         {s === 'EXCEPTION' && <Alert tone="info" title="We’re resolving an issue">{view.exception?.message ?? 'We are resolving an issue with your application. No action is needed from you — we will contact you if anything is needed.'}</Alert>}
         {s !== 'EXCEPTION' && view.exception?.message && <Alert tone="warning">{view.exception.message}</Alert>}
@@ -508,5 +509,28 @@ export function EndedStep() {
         Back to {summary.partner.name}
       </MerchantLink>
     </StepCard>
+  );
+}
+
+/** Opens the customer's ARAF dashboard in its own tab from this OTP-verified checkout (single-use hand-off, no second login). */
+function DashboardButton() {
+  const { api, base } = useCheckout();
+  const { busy, run } = useAction();
+  return (
+    <Button
+      size="sm"
+      variant="secondary"
+      loading={busy === 'dashboard'}
+      onClick={() =>
+        void run('dashboard', async () => {
+          const r = await api.post<{ handoff_token: string }>(`${base}/dashboard-session`, {});
+          const url = `/account?h=${encodeURIComponent(r.handoff_token)}`;
+          if (!window.open(url, '_blank', 'noopener')) window.location.assign(url);
+          return r;
+        })
+      }
+    >
+      Open my ARAF dashboard
+    </Button>
   );
 }

@@ -69,6 +69,8 @@ function OverviewInner() {
             </div>
           </section>
 
+          <CustomerAcquisition />
+
           <section aria-labelledby="kpi-ops" className="mt-8 space-y-3">
             <h2 id="kpi-ops" className="text-xs font-semibold uppercase tracking-[0.14em] text-subtle">
               Payments &amp; fulfilment
@@ -150,5 +152,32 @@ function OverviewInner() {
         </div>
       )}
     </>
+  );
+}
+
+interface CustomerMetrics {
+  customers_initiating_checkout: number; new_araf_registrations: number; returning_araf_customers: number; completed_financing_applications: number;
+  approved_financing_applications: number; confirmed_vendor_payments: number; completed_purchases: number; checkout_conversion_rate_percent: number | null;
+}
+
+/** Aggregate customer-acquisition metrics for this merchant only. Registration is not payment and never authorises release. */
+function CustomerAcquisition() {
+  const { data } = useApi<CustomerMetrics>('/api/partner-portal/customer-metrics');
+  if (!data) return null;
+  return (
+    <section aria-labelledby="kpi-customers" className="mt-8 space-y-3">
+      <h2 id="kpi-customers" className="text-xs font-semibold uppercase tracking-[0.14em] text-subtle">Customers &amp; acquisition</h2>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat label="Started Pay with ARAF checkout" value={data.customers_initiating_checkout.toLocaleString('en-NG')} />
+        <Stat label="New ARAF registrations" value={data.new_araf_registrations.toLocaleString('en-NG')} tone="gold" hint="Customers who first joined ARAF through your store" />
+        <Stat label="Returning ARAF customers" value={data.returning_araf_customers.toLocaleString('en-NG')} hint="Already on ARAF from another merchant" />
+        <Stat label="Checkout conversion" value={data.checkout_conversion_rate_percent === null ? '—' : `${data.checkout_conversion_rate_percent}%`} hint="Submitted ÷ started" />
+        <Stat label="Applications completed" value={data.completed_financing_applications.toLocaleString('en-NG')} />
+        <Stat label="Approved" value={data.approved_financing_applications.toLocaleString('en-NG')} />
+        <Stat label="Vendor payments confirmed" value={data.confirmed_vendor_payments.toLocaleString('en-NG')} />
+        <Stat label="Completed purchases" value={data.completed_purchases.toLocaleString('en-NG')} />
+      </div>
+      <p className="text-xs text-muted">Registration is not payment confirmation and never authorises goods release.</p>
+    </section>
   );
 }

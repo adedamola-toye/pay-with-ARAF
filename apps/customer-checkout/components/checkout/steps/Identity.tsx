@@ -8,8 +8,10 @@ import { useAction, useCheckout } from '../context';
 import { SANDBOX_IDENTITY_EVENT } from '../SandboxTools';
 import { ErrorNotice, ResendButton, SecurityNote, StepCard, Why, useCountdown } from '../ui';
 
-const SHOWN = ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING', 'MARKETING'];
+const SHOWN = ['ARAF_REGISTRATION_TERMS', 'ARAF_PRIVACY_NOTICE', 'IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING', 'MARKETING'];
 const WHY: Record<string, string> = {
+  ARAF_REGISTRATION_TERMS: 'Your ARAF account lets you track applications and reuse Pay with ARAF at other participating merchants. It does not open a bank account or guarantee financing.',
+  ARAF_PRIVACY_NOTICE: 'Explains what we collect, why, and your rights.',
   IDENTITY_VERIFICATION: 'Confirms you are who you say you are and protects you from impersonation.',
   CREDIT_ASSESSMENT: 'This helps us decide whether financing is suitable for you. It is never shared with the merchant.',
   APPLICATION_PROCESSING: 'We need to process your details to evaluate this application.',
@@ -37,6 +39,9 @@ export function IdentityStep() {
   const pre = summary.prefill;
   const [useBvnFromMerchant, setUseBvnFromMerchant] = useState(!!pre?.bvn);
   const [useDobFromMerchant, setUseDobFromMerchant] = useState(!!pre?.date_of_birth);
+  // Customer recognition: both options lead to the same BVN + phone-OTP check, so nothing about whether an account
+  // exists is ever revealed to someone who has not proved they hold the BVN.
+  const [entry, setEntry] = useState<'choose' | 'existing' | 'new'>(pre?.bvn && pre?.date_of_birth ? 'new' : 'choose');
   const [otp, setOtp] = useState<{ to: string | null } | null>(null);
   const [code, setCode] = useState('');
   const [cooldown, setCooldown] = useCountdown(0);
@@ -152,6 +157,27 @@ export function IdentityStep() {
     }
   }, [code]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  if (!otp && entry === 'choose') {
+    return (
+      <StepCard
+        eyebrow="Pay with ARAF"
+        title="Shop now. Finance with ARAF."
+        description="Sign in or create your ARAF account to check your financing eligibility and manage your purchase."
+      >
+        <div className="space-y-3">
+          <Button size="lg" block onClick={() => setEntry('existing')}>
+            Continue with my ARAF account
+          </Button>
+          <Button size="lg" block variant="secondary" onClick={() => setEntry('new')}>
+            Create an ARAF account
+          </Button>
+        </div>
+        <Why>One ARAF account works at every participating merchant. Registering with a merchant is separate from your ARAF account, and your ARAF account is separate from a bank account with The Alternative Bank.</Why>
+        <SecurityNote />
+      </StepCard>
+    );
+  }
+
   if (otp) {
     return (
       <StepCard
@@ -202,7 +228,7 @@ export function IdentityStep() {
   return (
     <StepCard
       eyebrow="Step 1 · Verify identity"
-      title="Let’s confirm it’s you"
+      title={entry === 'existing' ? 'Welcome back — let’s confirm it’s you' : 'Let’s confirm it’s you'}
       description={
         summary.prefill?.bvn && summary.prefill?.date_of_birth
           ? `${summary.partner.name} has securely sent us your details. Give your permissions below and confirm it’s you with the code we send to the phone linked to your BVN.`

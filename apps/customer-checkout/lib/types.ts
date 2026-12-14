@@ -151,3 +151,26 @@ export interface OtpSent {
 export function isView(v: unknown): v is View {
   return !!v && typeof v === 'object' && 'state' in v && 'status' in v && 'authenticated' in v;
 }
+
+/** Stage D sign-off review content (server-computed). `summary_hash` binds the customer's confirmation to this exact content. */
+export interface SignoffData {
+  summary_hash: string;
+  summary: {
+    application_reference: string;
+    customer: { name: string; bvn: string } | null;
+    merchant: string;
+    vendor: string | null;
+    merchant_order_reference: string;
+    items: Array<{ sku: string; name: string; quantity: number; line_amount: number | null }>;
+    purchase_amount: number;
+    customer_contribution: number;
+    financing_amount: number;
+    tenor_months: number;
+    profit: number;
+    total_deferred_sale_price: number;
+    monthly_repayment: number;
+    repayment_account: { account_number: string; account_name: string; product: string } | null;
+    declaration: { version: string; text: string };
+    disclaimer: string;
+  };
+}

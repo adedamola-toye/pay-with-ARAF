@@ -18,6 +18,12 @@ interface CreditReport {
   manual_review_outcomes: Array<{ key: string; count: number }>;
   exposure_reserved: number;
 }
+interface CustomerMetrics {
+  total_registered_customers: number; new_registrations: number; verified_registrations: number; incomplete_registrations: number;
+  registrations_by_partner: Array<{ partner_id: string; registrations: number }>; returning_cross_merchant_customers: number; repeat_financing_customers: number;
+  newly_opened_altbank_accounts: number; registration_to_application_conversion_percent: number | null; application_to_approval_conversion_percent: number | null;
+  application_to_booking_conversion_percent: number | null; definitions: Record<string, string>;
+}
 interface Portfolio { available: boolean; reason: string; metrics: string[] }
 
 export default function ReportsPage() {
@@ -34,11 +40,13 @@ function Reports() {
   const rp = rangeParams(range);
   const funnel = useApi<Array<{ key: string; label: string; count: number }>>(tab === 'funnel' ? `/api/admin/reports/funnel${qs({ ...rp, partner_id: partner })}` : null);
   const credit = useApi<CreditReport>(tab === 'credit' ? `/api/admin/reports/credit${qs(rp)}` : null);
+  const customers = useApi<CustomerMetrics>(tab === 'customers' ? `/api/admin/reports/customers${qs({ ...rp, partner_id: partner })}` : null);
   const portfolio = useApi<Portfolio>(tab === 'portfolio' ? '/api/admin/reports/portfolio' : null);
   const sensitive = can('application.read.sensitive');
 
   const tabs = [
     { id: 'funnel', label: 'Funnel' },
+    { id: 'customers', label: 'Customers' },
     ...(sensitive ? [{ id: 'credit', label: 'Credit' }] : []),
     { id: 'portfolio', label: 'Portfolio' },
     ...(can('report.export') ? [{ id: 'export', label: 'Export' }] : []),
@@ -52,7 +60,7 @@ function Reports() {
         {tab !== 'portfolio' && (
           <div className="flex flex-wrap items-end gap-3">
             <RangeFilter value={range} onChange={setRange} />
-            {(tab === 'funnel' || tab === 'export') && can('partner.read') && (
+            {(tab === 'funnel' || tab === 'customers' || tab === 'export') && can('partner.read') && (
               <FilterField label="Partner">
                 {(id) => <select id={id} className={filterControl} value={partner} onChange={(e) => setPartner(e.target.value)}><option value="">All partners</option>{partners.data?.map((p) => <option key={p.id} value={p.id}>{p.trading_name}</option>)}</select>}
               </FilterField>
@@ -77,6 +85,33 @@ function Reports() {
                   </div>
                 </div>
               )}
+            </Async>
+          </Section>
+        )}
+
+        {tab === 'customers' && (
+          <Section title={`Customer acquisition — ${rangeLabel(range)}`} description="Aggregates only; no customer-level data is shown. Each metric is defined below and counts a customer or application once.">
+            <Async state={customers} rows={6}>
+              {(m) => {
+                const pct = (v: number | null) => (v === null ? '—' : `${v}%`);
+                const name = (id: string) => partners.data?.find((p) => p.id === id)?.trading_name ?? id;
+                return (
+                  <>
+                    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                      <Stat label="Registered ARAF customers" value={m.total_registered_customers} hint="All time" tone="gold" />
+                      <Stat label="New registrations" value={m.new_registrations} hint="In period" />
+                      <Stat label="Incomplete registrations" value={m.incomplete_registrations} hint="Applications without a verified customer" />
+                      <Stat label="Returning, other merchant" value={m.returning_cross_merchant_customers} hint="Customer–merchant pairs" />
+                      <Stat label="Repeat financing customers" value={m.repeat_financing_customers} />
+                      <Stat label="New AltBank accounts" value={m.newly_opened_altbank_accounts} hint="From Pay with ARAF customers" />
+                      <Stat label="Registration → application" value={pct(m.registration_to_application_conversion_percent)} />
+                      <Stat label="Application → approval" value={pct(m.application_to_approval_conversion_percent)} hint={`Booking: ${pct(m.application_to_booking_conversion_percent)}`} />
+                    </div>
+                    <Section title="Registrations by partner"><HBarList label="Registrations by partner" items={m.registrations_by_partner.map((r) => ({ key: r.partner_id, label: name(r.partner_id), value: r.registrations }))} /></Section>
+                    <details className="text-sm text-muted"><summary className="cursor-pointer py-2 text-fg">Metric definitions</summary><dl className="space-y-1">{Object.entries(m.definitions).map(([k, v]) => <div key={k}><dt className="font-medium text-fg">{humanize(k)}</dt><dd>{v}</dd></div>)}</dl></details>
+                  </>
+                );
+              }}
             </Async>
           </Section>
         )}
