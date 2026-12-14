@@ -51,6 +51,11 @@ export const ERRORS = {
   DUPLICATE_CHECKOUT: E(409, 'An active checkout session already exists for this order.', 'PARTNER'),
   VENDOR_NOT_ELIGIBLE: E(422, 'The vendor is not approved for financing.', 'PARTNER'),
   CHECKOUT_EXPIRED: E(410, 'This checkout session has expired. Please return to the merchant to start again.', 'CUSTOMER'),
+  // Customer account (ARAF identity, dashboard, sign-off)
+  REGISTRATION_TERMS_REQUIRED: E(422, 'Please accept the ARAF Terms and Conditions and acknowledge the Privacy Notice to create your account.', 'CUSTOMER'),
+  CUSTOMER_AUTH_FAILED: E(401, 'We could not sign you in with those details. Please check them and try again.', 'SECURITY'),
+  SIGNOFF_DECLARATION_REQUIRED: E(422, 'Please review the application summary and confirm the declaration to submit.', 'CUSTOMER'),
+  SIGNOFF_STALE: E(409, 'The application changed after you reviewed it. Please review the updated summary and confirm again.', 'CUSTOMER'),
   // Customer journey
   INVALID_BVN: E(422, 'Please enter a valid 11-digit BVN.', 'CUSTOMER'),
   IDENTITY_MISMATCH: E(422, 'We could not verify these details. Please check your BVN and date of birth.', 'CUSTOMER'),

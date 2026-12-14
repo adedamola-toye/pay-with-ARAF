@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased — ARAF customer accounts (see CUSTOMER_ACCOUNTS.md)
+### Added
+- Persistent ARAF customer identity (`ARAF-C-…`), created idempotently at identity verification, with origin-merchant
+  attribution and merchant relationships. Existing customers are back-filled by migration `20261214120000`; nothing is merged.
+- Customer recognition screen, registration terms and privacy notice consents (Stage A).
+- Stage D sign-off screen: hash-bound confirmation, immutable `acceptance_records` (append-only trigger, per-record hash).
+- Customer dashboard at `/account` (passwordless sign-in; applications, financing, purchases, documents, profile, support)
+  and `/api/customer/*` APIs; single-use hand-off from the checkout.
+- Admin "Customers" report tab and merchant-scoped acquisition metrics.
+### Changed
+- Hosted-checkout `offers/accept` now requires `declaration_accepted` and `summary_hash` (merchant APIs and webhooks unchanged).
+- `ARAF_REGISTRATION_TERMS` and `ARAF_PRIVACY_NOTICE` are required consents.
+### Not yet verified
+- Authored without the ability to install dependencies or run anything; build, migration and tests still need to be run.
+
 ## 0.9.0 — 2026-12-09
 ### Changed
 - Alternative Bank look and feel across all five apps (D-040):

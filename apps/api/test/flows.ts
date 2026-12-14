@@ -15,6 +15,13 @@ export interface OnboardedPartner {
 
 let seq = 0;
 
+/** Stage D: fetch the sign-off summary and confirm the declaration for exactly that summary. */
+export async function acceptWithSignoff(c: { get(p: string): any; post(p: string, b?: unknown): any }, offerId: string, extra: Record<string, unknown> = {}) {
+  const so = await c.get(`/signoff?offer_id=${offerId}`);
+  expect(so.status, JSON.stringify(so.body)).toBe(200);
+  return c.post('/offers/accept', { offer_id: offerId, accept_terms: true, declaration_accepted: true, summary_hash: so.body.summary_hash, ...extra });
+}
+
 /** Full partner onboarding through the real APIs (maker-checker, provisioning, invitation, MFA, keys, webhook). */
 export async function onboardPartner(h: Harness, opts: { name: string; webhookUrl?: string; returnOrigin?: string; equity?: boolean; ratePercent?: number }): Promise<OnboardedPartner> {
   seq++;
@@ -147,7 +154,7 @@ export async function latestOtp(h: Harness, sessionId: string): Promise<string> 
 
 /** Customer: consents → BVN/DOB → OTP → (automatic SeedFi assessment). */
 export async function verifyIdentity(h: Harness, c: CustomerAgent, bvn: string, dob: string) {
-  expect((await c.post('/consents', { consents: ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] })).status).toBe(200);
+  expect((await c.post('/consents', { consents: ['ARAF_REGISTRATION_TERMS', 'ARAF_PRIVACY_NOTICE', 'IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] })).status).toBe(200);
   c.bvn = bvn;
   const idv = await c.post('/identity', { bvn, date_of_birth: dob });
   expect(idv.status, JSON.stringify(idv.body)).toBe(200);
@@ -169,7 +176,7 @@ export async function toOfferAccepted(h: Harness, c: CustomerAgent, bvn: string,
   expect(st.state, JSON.stringify(st)).toBe('ELIGIBLE');
   const sel = await c.post('/offers/select', { tenor_months: tenor });
   expect(sel.status, JSON.stringify(sel.body)).toBe(200);
-  const acc = await c.post('/offers/accept', { offer_id: sel.body.offer.id, accept_terms: true });
+  const acc = await acceptWithSignoff(c, sel.body.offer.id);
   expect(acc.status, JSON.stringify(acc.body)).toBe(200);
   expect(acc.body.state).toBe('ARAF_SUBMISSION_PENDING');
   await drain(h, 2);

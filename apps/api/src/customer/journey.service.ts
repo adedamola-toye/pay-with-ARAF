@@ -18,9 +18,12 @@ import { customerStatus, equityView, n } from '../applications/presenters';
 import { WebhooksService } from '../webhooks/webhooks.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ArafReportingService } from '../araf/araf-reporting.service';
+import { AccountService, DOCUMENTS } from '../customer-account/account.service';
 import { CUSTOMER_COOKIE, type AuthedRequest } from '../auth/auth.guard';
 
 export const CONSENTS = {
+  ARAF_REGISTRATION_TERMS: { version: DOCUMENTS.REGISTRATION_TERMS.version, required: true, basis: 'CONTRACT', provider: null, text: DOCUMENTS.REGISTRATION_TERMS.text },
+  ARAF_PRIVACY_NOTICE: { version: DOCUMENTS.PRIVACY_NOTICE.version, required: true, basis: 'CONSENT', provider: null, text: DOCUMENTS.PRIVACY_NOTICE.text },
   IDENTITY_VERIFICATION: { version: '2026-11.1', required: true, basis: 'CONSENT', provider: 'BVN identity service', text: 'I authorise The Alternative Bank to verify my identity using my BVN and date of birth.' },
   CREDIT_ASSESSMENT: { version: '2026-11.1', required: true, basis: 'CONSENT', provider: 'SeedFi', text: 'I authorise The Alternative Bank to obtain my credit report and score from SeedFi to assess this financing request.' },
   APPLICATION_PROCESSING: { version: '2026-11.1', required: true, basis: 'CONTRACT', provider: null, text: 'I understand The Alternative Bank will process my information to evaluate this financing application under the Privacy Notice.' },
@@ -96,6 +99,7 @@ export class JourneyService {
     private readonly notifications: NotificationsService,
     private readonly moduleRef: ModuleRef,
     private readonly arafReports: ArafReportingService,
+    private readonly account: AccountService,
     @Inject(CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -257,7 +261,7 @@ export class JourneyService {
     const missing = [!input.bvn && 'bvn', !input.date_of_birth && 'date_of_birth'].filter(Boolean) as string[];
     if (missing.length) fail('VALIDATION_FAILED', { fields: missing.map((path) => ({ path, message: 'Required' })) });
     if (app.status !== 'IDENTITY_PENDING') throw new AppError('INVALID_STATE');
-    if (!(await this.hasConsents(applicationId, ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING']))) throw new AppError('CONSENT_REQUIRED');
+    if (!(await this.hasConsents(applicationId, ['ARAF_REGISTRATION_TERMS', 'ARAF_PRIVACY_NOTICE', 'IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING']))) throw new AppError('CONSENT_REQUIRED');
     if (!isValidBvnFormat(input.bvn)) throw new AppError('INVALID_BVN');
     const bvnHash = this.crypto.bvnIndex(input.bvn);
     await this.rateLimit.hit(`idv-ip:${req.ip}`, 20, 3600);
@@ -403,8 +407,16 @@ export class JourneyService {
         create: { environment: locked.environment, bvnHash: verification.bvnHash, bvnEncrypted: this.crypto.encrypt(bvn, `customer-bvn`), bvnLast4: bvn.slice(-4), firstName, lastName, phoneMasked: verification.phoneMasked },
         update: { firstName, lastName, phoneMasked: verification.phoneMasked },
       });
+      // Stage A: a NEW account is only created once the registration terms and privacy notice were actively accepted.
+      // (The same check applied to everyone at identity submission, so this reveals nothing about existing accounts.)
+      if (!customer.registeredAt && !(await this.hasConsents(applicationId, ['ARAF_REGISTRATION_TERMS', 'ARAF_PRIVACY_NOTICE']))) throw new AppError('REGISTRATION_TERMS_REQUIRED');
       await tx.identityVerification.update({ where: { id: verification.id }, data: { status: 'VERIFIED', verifiedAt: new Date() } });
       await tx.customerSession.update({ where: { id: req.customer!.sessionId }, data: { authenticated: true, lastActivityAt: new Date() } });
+      // Persistent ARAF identity: idempotent account creation, acquisition attribution and merchant relationship.
+      const phone = verification.phoneEncrypted ? this.crypto.decrypt(verification.phoneEncrypted, `idv:${applicationId}`) : null;
+      await this.account.provision(tx, locked, { id: customer.id, firstName: customer.firstName, email: customer.email, registeredAt: customer.registeredAt }, phone, {
+        actor: req.actor, authMethod: 'BVN_PHONE_OTP', sessionRef: req.customer!.sessionId, ip: req.ip, userAgent: req.headers['user-agent'],
+      });
       req.customer!.authenticated = true;
       await this.state.transitionApplication(tx, locked, 'IDENTITY_VERIFIED', req.actor, { data: { customerId: customer.id } });
       locked.customerId = customer.id;

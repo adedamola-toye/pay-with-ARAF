@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { z } from 'zod';
@@ -11,6 +11,7 @@ import { OperationsService } from '../operations/operations.service';
 import { BackupCardService } from '../operations/backup-card.service';
 import { ArafService } from '../araf/araf.service';
 import { CustomerIdempotencyInterceptor } from './customer-idempotency.interceptor';
+import { AccountService } from '../customer-account/account.service';
 
 /** Hosted customer checkout API. The checkout session id in the path must match the browser session. */
 @Controller('api/checkout/sessions/:sessionId')
@@ -23,6 +24,7 @@ export class CustomerController {
     private readonly ops: OperationsService,
     private readonly araf: ArafService,
     private readonly cards: BackupCardService,
+    private readonly accounts: AccountService,
   ) {}
 
   private appId(req: AuthedRequest) {
@@ -185,6 +187,24 @@ export class CustomerController {
   @Customer()
   selectOffer(@Body() body: unknown, @Ctx() req: AuthedRequest) {
     return this.eligibility.selectTenor(this.appId(req), body, req);
+  }
+
+  /** Stage D: the full review screen content and the hash the confirmation must quote. */
+  @Get('signoff')
+  @Customer()
+  async signoff(@Query('offer_id') offerId: string | undefined, @Ctx() req: AuthedRequest) {
+    const { summary, summaryHash } = await this.accounts.signoffSummary(this.accounts.db(), this.appId(req), offerId);
+    return { summary, summary_hash: summaryHash };
+  }
+
+  /** Hand an OTP-verified checkout over to the customer's dashboard (single-use token redeemed by the dashboard page). */
+  @Post('dashboard-session')
+  @HttpCode(200)
+  @Customer()
+  async dashboardSession(@Ctx() req: AuthedRequest) {
+    const customerId = await this.accounts.customerIdOfApplication(this.appId(req));
+    if (!customerId) throw new AppError('INVALID_STATE');
+    return this.accounts.issueHandoff(customerId);
   }
 
   @Post('offers/accept')

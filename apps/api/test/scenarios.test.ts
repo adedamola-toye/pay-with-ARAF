@@ -3,7 +3,7 @@ import { sandboxAccountNumber } from '@araf/integrations';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { renderSimplePdf } from '../src/common/pdf';
 import { createHarness, drain, staff, type Harness, type PortalAgent } from './harness';
-import { arafApprove, cart, linkBackupCard, monoStatement, verifyAccount, createCheckout, latestOtp, onboardPartner, openCheckout, toOfferAccepted, verifyIdentity, type CustomerAgent, type OnboardedPartner } from './flows';
+import { acceptWithSignoff, arafApprove, cart, linkBackupCard, monoStatement, verifyAccount, createCheckout, latestOtp, onboardPartner, openCheckout, toOfferAccepted, verifyIdentity, type CustomerAgent, type OnboardedPartner } from './flows';
 
 /** Sandbox scenarios (spec §60) and security tests (spec §65) through the real HTTP APIs. */
 describe('Sandbox scenarios and security controls', () => {
@@ -107,7 +107,7 @@ describe('Sandbox scenarios and security controls', () => {
   it('identity provider outage → safe retry message; DOB mismatch → identity mismatch', async () => {
     const res = await createCheckout(h, a, cart(order()));
     const c = await openCheckout(h, res.body.session_id);
-    await c.post('/consents', { consents: ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] });
+    await c.post('/consents', { consents: ['ARAF_REGISTRATION_TERMS', 'ARAF_PRIVACY_NOTICE', 'IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] });
     expect((await c.post('/identity', { bvn: '22200000099', date_of_birth: '1990-01-01' })).body.error.code).toBe('IDENTITY_PROVIDER_UNAVAILABLE');
     expect((await c.post('/identity', { bvn: '22200000001', date_of_birth: '1990-04-13' })).body.error.code).toBe('IDENTITY_MISMATCH');
     expect((await c.post('/identity', { bvn: '2220000', date_of_birth: '1990-04-13' })).body.error.code).toBe('INVALID_BVN');
@@ -231,7 +231,7 @@ describe('Sandbox scenarios and security controls', () => {
     expect(changed.body.offer).toBeNull();
     await c.post('/equity', { amount: equity });
     const sel2 = await c.post('/offers/select', { tenor_months: pick.tenor_months });
-    const acc = await c.post('/offers/accept', { offer_id: sel2.body.offer.id, accept_terms: true });
+    const acc = await acceptWithSignoff(c, sel2.body.offer.id);
     expect(acc.status, JSON.stringify(acc.body)).toBe(200);
     await drain(h, 2);
     // Equity is payable only after the Bank approves.
@@ -475,7 +475,7 @@ describe('Sandbox scenarios and security controls', () => {
     expect(JSON.stringify(summary)).not.toContain('1990-04-12');
     // The customer only gives consent and the one-time code: no BVN or date of birth typed.
     const c = await openCheckout(h, res.body.session_id);
-    expect((await c.post('/consents', { consents: ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] })).status).toBe(200);
+    expect((await c.post('/consents', { consents: ['ARAF_REGISTRATION_TERMS', 'ARAF_PRIVACY_NOTICE', 'IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] })).status).toBe(200);
     const idv = await c.post('/identity', {});
     expect(idv.status, JSON.stringify(idv.body)).toBe(200);
     const otp = await c.post('/identity/otp', { code: await latestOtp(h, res.body.session_id) });
@@ -490,7 +490,7 @@ describe('Sandbox scenarios and security controls', () => {
   it('wrong merchant-provided details fall back to the customer; partial prefill asks only for the missing field', async () => {
     const res = await createCheckout(h, a, { ...cart(order(), 300_000), customer: { bvn: '22200000001', date_of_birth: '1991-01-01' } });
     const c = await openCheckout(h, res.body.session_id);
-    await c.post('/consents', { consents: ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] });
+    await c.post('/consents', { consents: ['ARAF_REGISTRATION_TERMS', 'ARAF_PRIVACY_NOTICE', 'IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] });
     expect((await c.post('/identity', {})).body.error.code).toBe('IDENTITY_MISMATCH');
     // The customer corrects only the date of birth; the BVN still comes from the merchant.
     const fixed = await c.post('/identity', { date_of_birth: '1990-04-12' });
@@ -499,7 +499,7 @@ describe('Sandbox scenarios and security controls', () => {
     // Nothing provided at all → both fields are required.
     const bare = await createCheckout(h, a, cart(order(), 300_000));
     const c2 = await openCheckout(h, bare.body.session_id);
-    await c2.post('/consents', { consents: ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] });
+    await c2.post('/consents', { consents: ['ARAF_REGISTRATION_TERMS', 'ARAF_PRIVACY_NOTICE', 'IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] });
     const missing = await c2.post('/identity', {});
     expect(missing.body.error.code).toBe('VALIDATION_FAILED');
     expect(JSON.stringify(missing.body)).toContain('date_of_birth');
@@ -865,7 +865,7 @@ describe('Sandbox scenarios and security controls', () => {
     await agent.post(`/api/checkout/sessions/${s2.body.session_id}/open`);
     expect((await agent.get(`/api/checkout/sessions/${s1.body.session_id}/state`)).body.error.code).toBe('SESSION_EXPIRED');
     // OTP brute force → attempts exceeded; replay of a consumed code → rejected.
-    await c1.post('/consents', { consents: ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] });
+    await c1.post('/consents', { consents: ['ARAF_REGISTRATION_TERMS', 'ARAF_PRIVACY_NOTICE', 'IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] });
     await c1.post('/identity', { bvn: '22200000001', date_of_birth: '1990-04-12' });
     const codes = [];
     for (let i = 0; i < 5; i++) codes.push((await c1.post('/identity/otp', { code: '000000' })).body.error.code);

@@ -1,3 +1,4 @@
+import { AccountService } from '../customer-account/account.service';
 import { FeesService } from '../fees/fees.service';
 import { effectivePortalSettings } from '@araf/types';
 import { Body, Controller, Get, HttpCode, Inject, Param, Post, Query, Res } from '@nestjs/common';
@@ -36,6 +37,7 @@ export class PartnerPortalController {
     private readonly audit: AuditService,
     private readonly providers: ProvidersService,
     private readonly feesService: FeesService,
+    private readonly accounts: AccountService,
     @Inject(CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -47,6 +49,13 @@ export class PartnerPortalController {
   @PartnerUser('p.dashboard.read')
   overview(@Query() q: Record<string, string>, @Ctx() req: AuthedRequest) {
     return this.reports.partnerOverview(this.pid(req), parseRange(q));
+  }
+
+  /** Aggregate customer-acquisition metrics for THIS merchant only (partner id comes from the session). */
+  @Get('customer-metrics')
+  @PartnerUser('p.dashboard.read')
+  customerMetrics(@Ctx() req: AuthedRequest) {
+    return this.accounts.partnerMetrics(this.pid(req), this.config.PLATFORM_ENVIRONMENT);
   }
 
   @Get('applications')

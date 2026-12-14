@@ -31,6 +31,8 @@ import { ProvidersService } from '../common/providers.service';
 import { AppContextService } from '../applications/app-context.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { JourneyService } from '../customer/journey.service';
+import { AccountService } from '../customer-account/account.service';
+import { canonicalJson } from '../common/core.services';
 import { renderSimplePdf } from '../common/pdf';
 import type { AuthedRequest } from '../auth/auth.guard';
 
@@ -62,6 +64,7 @@ export class EligibilityService {
     private readonly ctx: AppContextService,
     private readonly notifications: NotificationsService,
     @Inject(forwardRef(() => JourneyService)) private readonly journey: JourneyService,
+    private readonly account: AccountService,
     @Inject(CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -378,7 +381,18 @@ export class EligibilityService {
   }
 
   async acceptOffer(applicationId: string, body: unknown, req: AuthedRequest) {
-    const input = z.object({ offer_id: z.string().uuid(), accept_terms: z.literal(true), share_status_with_merchant: z.boolean().default(true) }).strict().parse(body);
+    const input = z
+      .object({
+        offer_id: z.string().uuid(),
+        accept_terms: z.literal(true),
+        /** Stage D sign-off: the customer confirmed the declaration for the exact summary identified by `summary_hash`. */
+        declaration_accepted: z.boolean().optional(),
+        summary_hash: z.string().length(64).optional(),
+        share_status_with_merchant: z.boolean().default(true),
+      })
+      .strict()
+      .parse(body);
+    if (input.declaration_accepted !== true || !input.summary_hash) throw new AppError('SIGNOFF_DECLARATION_REQUIRED');
     await this.prisma.$transaction(async (tx) => {
       const app = await this.ctx.lockApplication(tx, applicationId);
       if (app.status !== 'OFFER_PRESENTED') throw new AppError('INVALID_STATE');
@@ -400,6 +414,16 @@ export class EligibilityService {
       if (order.amountKobo !== app.purchaseAmountKobo || session.amountKobo !== app.purchaseAmountKobo || offer.purchaseAmountKobo !== app.purchaseAmountKobo) throw new AppError('CART_INVALID', { errors: ['CART_CHANGED'] });
       const reservation = await tx.exposureReservation.findUnique({ where: { applicationId } });
       if (!reservation || reservation.status !== 'ACTIVE') throw new AppError('EXPOSURE_LIMIT_EXCEEDED');
+      // Stage D: the confirmation is bound to the exact summary the customer reviewed. Any material change since
+      // (amount, tenor, schedule, account, vendor) produces a different hash and the old confirmation is void.
+      const signoff = await this.account.signoffSummary(tx, applicationId, offer.id);
+      if (signoff.summaryHash !== input.summary_hash) throw new AppError('SIGNOFF_STALE');
+      if (!app.customerId) throw new AppError('INVALID_STATE');
+      await this.account.recordAcceptance(tx, {
+        environment: app.environment, customerId: app.customerId, applicationId, checkoutSessionId: app.checkoutSessionId, acceptanceType: 'APPLICATION_SIGNOFF',
+        documentType: 'APPLICATION_DECLARATION', snapshot: canonicalJson(signoff.summary), authMethod: 'BVN_PHONE_OTP', sessionRef: req.customer?.sessionId,
+        policyVersion: offer.policyVersionId, ip: req.ip, userAgent: req.headers['user-agent'],
+      });
       await this.journey.recordConsents(applicationId, ['FINANCING_TERMS', ...(input.share_status_with_merchant ? ['DATA_SHARING'] : [])], req, tx);
       await tx.financingOffer.update({ where: { id: offer.id }, data: { status: 'ACCEPTED', acceptedAt: new Date() } });
       await tx.offerAcceptance.create({ data: { offerId: offer.id, applicationId, termsVersion: offer.termsVersion, termsHash: sha256Hex(TERMS_TEXT), ipAddress: req.ip, userAgent: req.headers['user-agent']?.slice(0, 300) } });

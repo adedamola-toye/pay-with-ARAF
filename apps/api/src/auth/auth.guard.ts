@@ -9,6 +9,7 @@ import { AppError } from '../common/errors';
 import { CryptoService } from '../common/crypto.service';
 import { PrismaService } from '../common/prisma.service';
 import { AuditService, RateLimitService, type Actor } from '../common/core.services';
+import { CUSTOMER_PORTAL_COOKIE, PORTAL_IDLE_MS } from '../customer-account/account.service';
 
 export type PortalName = 'ADMIN' | 'PARTNER';
 
@@ -16,7 +17,8 @@ export type AuthSpec =
   | { kind: 'public' }
   | { kind: 'portal'; portal: PortalName; permissions: PermissionCode[]; allowWithoutMfa?: boolean }
   | { kind: 'apiKey'; scope: ApiScope }
-  | { kind: 'customer'; requireAuthenticated: boolean };
+  | { kind: 'customer'; requireAuthenticated: boolean }
+  | { kind: 'customerPortal' };
 
 const AUTH_KEY = 'araf:auth';
 export const Public = () => SetMetadata(AUTH_KEY, { kind: 'public' } satisfies AuthSpec);
@@ -27,6 +29,9 @@ export const PortalSession = (portal: PortalName, allowWithoutMfa = false) =>
 export const ApiKey = (scope: ApiScope) => SetMetadata(AUTH_KEY, { kind: 'apiKey', scope } satisfies AuthSpec);
 /** Customer checkout session. `authenticated` = OTP verified and active within the inactivity window. */
 export const Customer = (authenticated = true) => SetMetadata(AUTH_KEY, { kind: 'customer', requireAuthenticated: authenticated } satisfies AuthSpec);
+
+/** The signed-in ARAF customer's dashboard session (not bound to any checkout, never usable by merchant credentials). */
+export const CustomerPortal = () => SetMetadata(AUTH_KEY, { kind: 'customerPortal' } satisfies AuthSpec);
 
 export const SESSION_COOKIES: Record<PortalName, string> = { ADMIN: 'araf_admin_session', PARTNER: 'araf_partner_session' };
 export const CUSTOMER_COOKIE = 'araf_checkout_session';
@@ -59,12 +64,20 @@ export interface CustomerContext {
   authenticated: boolean;
 }
 
+export interface CustomerPortalContext {
+  sessionId: string;
+  customerId: string;
+  environment: 'SANDBOX' | 'PRODUCTION';
+  authMethod: string;
+}
+
 export interface AuthedRequest extends Request {
   correlationId: string;
   actor: Actor;
   portal?: PortalContext;
   api?: ApiContext;
   customer?: CustomerContext;
+  customerPortal?: CustomerPortalContext;
   rawBody?: Buffer;
 }
 
@@ -98,6 +111,8 @@ export class AuthGuard implements CanActivate {
         return this.apiKey(req, spec.scope);
       case 'customer':
         return this.customer(req, spec.requireAuthenticated);
+      case 'customerPortal':
+        return this.customerPortal(req);
     }
   }
 
@@ -182,6 +197,29 @@ export class AuthGuard implements CanActivate {
     if (!cred.lastUsedAt || Date.now() - cred.lastUsedAt.getTime() > 60_000) {
       await this.prisma.partnerApiCredential.update({ where: { id: cred.id }, data: { lastUsedAt: new Date(), lastUsedIp: req.ip } });
     }
+    return true;
+  }
+
+  private async customerPortal(req: AuthedRequest): Promise<boolean> {
+    const token = req.cookies?.[CUSTOMER_PORTAL_COOKIE];
+    if (!token || typeof token !== 'string') throw new AppError('UNAUTHENTICATED');
+    const session = await this.prisma.customerPortalSession.findUnique({ where: { tokenHash: this.crypto.tokenHash(token) } });
+    const now = Date.now();
+    if (!session || session.revokedAt || session.expiresAt.getTime() < now) throw new AppError('UNAUTHENTICATED');
+    if (now - session.lastActivityAt.getTime() > PORTAL_IDLE_MS) {
+      await this.prisma.customerPortalSession.update({ where: { id: session.id }, data: { revokedAt: new Date() } });
+      throw new AppError('SESSION_EXPIRED');
+    }
+    if (MUTATING.has(req.method)) {
+      const header = req.headers[CSRF_HEADER];
+      if (typeof header !== 'string' || !safeEqual(this.crypto.tokenHash(header), session.csrfTokenHash)) throw new AppError('CSRF_FAILED');
+    }
+    const customer = await this.prisma.customer.findUnique({ where: { id: session.customerId }, select: { id: true, environment: true, accountStatus: true } });
+    // The customer must be active and belong to the environment this deployment serves.
+    if (!customer || customer.accountStatus !== 'ACTIVE' || customer.environment !== this.config.PLATFORM_ENVIRONMENT) throw new AppError('UNAUTHENTICATED');
+    if (now - session.lastActivityAt.getTime() > 30_000) await this.prisma.customerPortalSession.update({ where: { id: session.id }, data: { lastActivityAt: new Date() } });
+    req.customerPortal = { sessionId: session.id, customerId: customer.id, environment: customer.environment, authMethod: session.authMethod };
+    req.actor = { type: 'CUSTOMER', id: customer.id, label: 'Customer', ip: req.ip, userAgent: req.headers['user-agent'], correlationId: req.correlationId };
     return true;
   }
 

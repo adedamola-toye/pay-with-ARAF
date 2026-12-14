@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Checkbox, Skeleton, cn, formatDate, formatDateTime, formatNaira } from '@araf/ui';
 import { errorCode } from '@/lib/api';
-import type { OfferOptions } from '@/lib/types';
+import type { OfferOptions, SignoffData } from '@/lib/types';
 import { useAction, useCheckout } from '../context';
 import { ErrorNotice, MerchantLink, Row, StepCard, Why } from '../ui';
 import { EquityStep } from './Equity';
@@ -208,6 +208,15 @@ function OfferReview({ onChange }: { onChange: () => void }) {
   const { busy, error, run } = useAction();
   const [accept, setAccept] = useState(false);
   const [share, setShare] = useState(false);
+  // Stage D sign-off: the customer confirms the declaration for the exact summary the server computed (hash-bound).
+  const [declared, setDeclared] = useState(false);
+  const [signoff, setSignoff] = useState<SignoffData | null>(null);
+  const [signoffError, setSignoffError] = useState<unknown>(null);
+  useEffect(() => {
+    setSignoff(null);
+    setDeclared(false);
+    api.get<SignoffData>(`${base}/signoff?offer_id=${encodeURIComponent(offer.id)}`).then(setSignoff).catch(setSignoffError);
+  }, [api, base, offer.id, offer.tenor_months, offer.financing_amount]);
   const [showAll, setShowAll] = useState(offer.schedule.length <= 6);
   const left = useTimeLeft(offer.expires_at);
   const expired = left === 'expired' || errorCode(error) === 'OFFER_EXPIRED';
@@ -284,6 +293,29 @@ function OfferReview({ onChange }: { onChange: () => void }) {
         <p>Terms version {offer.terms_version}. Accepting submits your application for the Bank’s review; it is not yet a sale contract.</p>
       </div>
 
+      <div className="space-y-3 rounded-md border border-border px-4 py-4 text-sm" aria-labelledby="signoff-title">
+        <h2 id="signoff-title" className="text-base font-semibold text-fg">Review and sign off</h2>
+        {signoffError ? <ErrorNotice error={signoffError} /> : !signoff ? <Skeleton className="h-40 w-full" /> : (
+          <dl className="grid grid-cols-[auto,1fr] gap-x-4 gap-y-1.5">
+            {signoff.summary.customer && (<><dt className="text-muted">Customer</dt><dd className="text-right text-fg">{signoff.summary.customer.name} · BVN {signoff.summary.customer.bvn}</dd></>)}
+            <dt className="text-muted">Merchant</dt><dd className="text-right text-fg">{signoff.summary.merchant}</dd>
+            {signoff.summary.vendor && (<><dt className="text-muted">Vendor</dt><dd className="text-right text-fg">{signoff.summary.vendor}</dd></>)}
+            <dt className="text-muted">Order reference</dt><dd className="text-right font-mono text-fg">{signoff.summary.merchant_order_reference}</dd>
+            <dt className="text-muted">Goods</dt><dd className="text-right text-fg">{signoff.summary.items.map((i) => `${i.quantity} × ${i.name}`).join(', ')}</dd>
+            <dt className="text-muted">Purchase amount</dt><dd className="text-right tabular-nums text-fg">{formatNaira(signoff.summary.purchase_amount)}</dd>
+            {signoff.summary.customer_contribution > 0 && (<><dt className="text-muted">Your contribution</dt><dd className="text-right tabular-nums text-fg">{formatNaira(signoff.summary.customer_contribution)}</dd></>)}
+            <dt className="text-muted">Amount financed</dt><dd className="text-right tabular-nums text-fg">{formatNaira(signoff.summary.financing_amount)}</dd>
+            <dt className="text-muted">Tenor</dt><dd className="text-right text-fg">{signoff.summary.tenor_months} months</dd>
+            <dt className="text-muted">Profit markup</dt><dd className="text-right tabular-nums text-fg">{formatNaira(signoff.summary.profit)}</dd>
+            <dt className="text-muted">Total deferred sale price</dt><dd className="text-right tabular-nums text-fg">{formatNaira(signoff.summary.total_deferred_sale_price)}</dd>
+            <dt className="text-muted">Indicative monthly repayment</dt><dd className="text-right tabular-nums text-fg">{formatNaira(signoff.summary.monthly_repayment)}</dd>
+            {signoff.summary.repayment_account && (<><dt className="text-muted">Verified AltBank account</dt><dd className="text-right text-fg">{signoff.summary.repayment_account.account_name} · {signoff.summary.repayment_account.account_number}</dd></>)}
+          </dl>
+        )}
+        {signoff && <p className="text-xs text-muted">{signoff.summary.disclaimer}</p>}
+        {signoff && <Checkbox checked={declared} onChange={(e) => setDeclared(e.target.checked)} label={signoff.summary.declaration.text} />}
+      </div>
+
       <div className="space-y-3">
         <Checkbox checked={accept} onChange={(e) => setAccept(e.target.checked)} label="I have read this indicative offer and the terms, and I ask The Alternative Bank to process my financing application." />
         <Checkbox checked={share} onChange={(e) => setShare(e.target.checked)} label={`Share my application status with ${summary.partner.name} (optional)`} description="The merchant will only see progress such as “under review” or “approved” — never your credit score, income or statements." />
@@ -296,8 +328,8 @@ function OfferReview({ onChange }: { onChange: () => void }) {
       ) : (
         <ErrorNotice error={error} />
       )}
-      <Button size="lg" block disabled={!accept || expired} loading={busy === 'accept'} onClick={() => void run('accept', () => api.post(`${base}/offers/accept`, { offer_id: offer.id, accept_terms: true, share_status_with_merchant: share }))}>
-        {`Accept ${formatNaira(offer.monthly_repayment)}/month × ${offer.tenor_months} and submit to the Bank`}
+      <Button size="lg" block disabled={!accept || !declared || !signoff || expired} loading={busy === 'accept'} onClick={() => void run('accept', () => api.post(`${base}/offers/accept`, { offer_id: offer.id, accept_terms: true, declaration_accepted: true, summary_hash: signoff!.summary_hash, share_status_with_merchant: share }))}>
+        Confirm & Submit Application
       </Button>
     </StepCard>
   );

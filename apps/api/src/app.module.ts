@@ -35,6 +35,8 @@ import { AdminController } from './admin/admin.controller';
 import { CallbacksController, SandboxController } from './sandbox/sandbox.controller';
 import { HealthController } from './health/health.controller';
 import { WorkerService } from './worker/worker.service';
+import { AccountService } from './customer-account/account.service';
+import { CustomerAccountController } from './customer-account/account.controller';
 
 const SERVICES = [
   PrismaService,
@@ -64,11 +66,12 @@ const SERVICES = [
   BackupCardService,
   ReportsService,
   AdminService,
+  AccountService,
   WorkerService,
 ];
 
 @Module({
-  controllers: [AuthController, PartnerApiController, CustomerController, AdminController, PartnerPortalController, SandboxController, CallbacksController, HealthController],
+  controllers: [AuthController, PartnerApiController, CustomerController, CustomerAccountController, AdminController, PartnerPortalController, SandboxController, CallbacksController, HealthController],
   providers: [
     { provide: CONFIG, useFactory: () => loadConfig() },
     ...SERVICES,

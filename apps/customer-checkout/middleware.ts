@@ -46,8 +46,10 @@ export async function middleware(req: NextRequest) {
     res.cookies.set(ANC_COOKIE, origins.join(' '), { httpOnly: true, sameSite: DEV ? 'lax' : 'none', secure: !DEV, path: '/sandbox', maxAge: 3600 });
     return res;
   }
+  // The customer dashboard is never embeddable, whatever checkout opened it.
+  if (pathname === '/account' || pathname.startsWith('/account/')) return withPolicy(NextResponse.next(), []);
   const remembered = (req.cookies.get(ANC_COOKIE)?.value ?? '').split(' ').filter((o) => ORIGIN_RE.test(o));
   return withPolicy(NextResponse.next(), remembered);
 }
 
-export const config = { matcher: ['/c/:path*', '/sandbox/:path*'] };
+export const config = { matcher: ['/c/:path*', '/sandbox/:path*', '/account/:path*', '/account'] };
