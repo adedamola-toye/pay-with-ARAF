@@ -24,7 +24,7 @@ export class CustomerController {
     private readonly ops: OperationsService,
     private readonly araf: ArafService,
     private readonly cards: BackupCardService,
-    private readonly accounts: AccountService,
+    private readonly accountService: AccountService,
   ) {}
 
   private appId(req: AuthedRequest) {
@@ -193,7 +193,7 @@ export class CustomerController {
   @Get('signoff')
   @Customer()
   async signoff(@Query('offer_id') offerId: string | undefined, @Ctx() req: AuthedRequest) {
-    const { summary, summaryHash } = await this.accounts.signoffSummary(this.accounts.db(), this.appId(req), offerId);
+    const { summary, summaryHash } = await this.accountService.signoffSummary(this.accountService.db(), this.appId(req), offerId);
     return { summary, summary_hash: summaryHash };
   }
 
@@ -202,9 +202,9 @@ export class CustomerController {
   @HttpCode(200)
   @Customer()
   async dashboardSession(@Ctx() req: AuthedRequest) {
-    const customerId = await this.accounts.customerIdOfApplication(this.appId(req));
+    const customerId = await this.accountService.customerIdOfApplication(this.appId(req));
     if (!customerId) throw new AppError('INVALID_STATE');
-    return this.accounts.issueHandoff(customerId);
+    return this.accountService.issueHandoff(customerId);
   }
 
   @Post('offers/accept')
