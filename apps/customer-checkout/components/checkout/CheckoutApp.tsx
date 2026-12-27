@@ -120,6 +120,9 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
         const raw = await api.get<Summary | { status: 'SIGN_IN_REQUIRED' }>(base);
         // A linked checkout reveals nothing to a visitor without its browser session.
         if ('status' in raw && raw.status === 'SIGN_IN_REQUIRED') {
+          // As a full page, sign in through Dear & Daily straight away. Inside a merchant's panel the sign-in cookie
+          // (SameSite=Lax) cannot be used, so the screen offers to continue in a new tab instead.
+          if (!embedded && startDearDailySignIn(sessionId)) return;
           setPhase({ kind: 'error', error: Object.assign(new Error('SIGN_IN_REQUIRED'), { code: 'SIGN_IN_REQUIRED' }) });
           return;
         }
@@ -321,7 +324,7 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
   if (phase.kind === 'loading' || (phase.kind === 'ready' && (!summary || !view))) return <LoadingScreen summary={summary} />;
   if (phase.kind === 'checkout-only' && summary) return <DearDailyJourney summary={summary} />;
   if (phase.kind === 'expired' || phase.kind === 'error' || !summary || !view) {
-    return <UnavailableScreen summary={summary} phase={phase} onRetry={() => window.location.reload()} />;
+    return <UnavailableScreen summary={summary} phase={phase} sessionId={sessionId} embedded={embedded} onRetry={() => window.location.reload()} />;
   }
 
   const ctx: CheckoutContextValue = { sessionId, base, api, csrf: () => tokenRef.current, summary, view, applyView, refresh, recover, otpTick, notifyOtpSent, flash, setFlash };
@@ -429,9 +432,11 @@ function LoadingScreen({ summary }: { summary: Summary | null }) {
   );
 }
 
-function UnavailableScreen({ summary, phase, onRetry }: { summary: Summary | null; phase: Phase; onRetry: () => void }) {
+function UnavailableScreen({ summary, phase, sessionId, embedded, onRetry }: { summary: Summary | null; phase: Phase; sessionId: string; embedded: boolean; onRetry: () => void }) {
   const superseded = summary?.superseded_by;
   const notFound = phase.kind === 'error' && errorCode(phase.error) === 'NOT_FOUND';
+  const code = phase.kind === 'error' ? errorCode(phase.error) : undefined;
+  if (embedded && (code === 'SIGN_IN_REQUIRED' || code === 'CHECKOUT_OTHER_ACCOUNT')) return <ContinueInNewTab sessionId={sessionId} />;
   const expired = phase.kind === 'expired';
   const title = superseded ? 'Your cart was updated' : expired ? 'This checkout has expired' : notFound ? 'Checkout not found' : 'We could not load your checkout';
   return (
@@ -469,6 +474,33 @@ function UnavailableScreen({ summary, phase, onRetry }: { summary: Summary | nul
                 About Pay with ARAF
               </a>
             )}
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+/**
+ * A checkout linked to a signed-in merchant customer, opened inside the merchant's panel. The panel cannot use the
+ * Pay with ARAF sign-in (its cookie is SameSite=Lax by design) and the sandboxed frame may not take over the merchant's
+ * page, but it may open a new tab: there the checkout signs the customer in through the merchant and carries on.
+ */
+function ContinueInNewTab({ sessionId }: { sessionId: string }) {
+  const href = `/c/${encodeURIComponent(sessionId)}`;
+  return (
+    <div className="min-h-screen bg-bg">
+      <main id="main" className="mx-auto flex max-w-lg flex-col px-4 py-12 sm:py-20">
+        <div className="rounded-lg border border-border bg-surface p-6 sm:p-8">
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-gold-strong">Pay with ARAF</p>
+          <h1 className="mt-2 text-2xl font-semibold tracking-tight text-fg">Continue securely</h1>
+          <div className="mt-3 space-y-3 text-sm leading-relaxed text-muted">
+            <p>To keep your account safe, Pay with ARAF signs you in on its own secure page, using the account you are already signed in with at the store. Your cart and progress come with you.</p>
+          </div>
+          <div className="mt-6 flex flex-col gap-3 sm:flex-row">
+            <a href={href} target="_blank" rel="noopener" className="inline-flex h-11 items-center justify-center rounded-md bg-ink px-5 text-sm font-medium text-ink-contrast hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
+              Continue securely in a new tab
+            </a>
           </div>
         </div>
       </main>
