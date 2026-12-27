@@ -16,6 +16,10 @@
   are accepted, so a live key can never bring a real person's credit data into the demo. Periculum stays simulated.
 - Email by SMTP (e.g. Brevo) as an alternative to Resend: `SMTP_HOST`, `SMTP_PORT` (587/465), `SMTP_USER`,
   `SMTP_PASS` + `EMAIL_FROM`. TLS is required. Test `test/email-smtp.test.ts` (checkout code, approved, declined).
+- Sandbox demo: the API runs the background worker in-process while `SANDBOX_DEMO_FINANCING=true` (turn off with
+  `API_INLINE_WORKER=false`), so the demo no longer depends on a separately configured worker service.
+- Sandbox `/metrics` lists stuck outbox events and ARAF submissions with the error kind only (digits, e-mails and
+  quoted values stripped), so a stuck demo can be diagnosed without host logs.
 - Signed-in Dear & Daily checkouts no longer open as a blank panel: the checkout app's framing policy reads the
   approved websites from a new cookie-free endpoint (`GET /api/checkout/sessions/:id/embed-origins`) instead of the
   summary, which hides everything from a request without the customer's cookie. Falls back to the summary on older APIs.

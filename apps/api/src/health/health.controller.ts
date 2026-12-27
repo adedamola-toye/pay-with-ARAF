@@ -49,6 +49,17 @@ export class HealthController {
       ['araf_operational_exceptions_open', openExceptions],
       ['araf_statement_analysis_in_flight', analysisPending],
     ].map(([k, v]) => `# TYPE ${k} gauge\n${k} ${v}`);
+    // Sandbox only: why queued work is stuck, without anyone needing the host's logs. Error kinds only — digits,
+    // e-mail addresses and quoted values are stripped, and nothing is shown for SANDBOX-less (real) environments.
+    if (this.config.PLATFORM_ENVIRONMENT === 'SANDBOX') {
+      const [stuck, submissions] = await Promise.all([
+        this.prisma.outboxEvent.findMany({ where: { processedAt: null, lastError: { not: null } }, select: { type: true, attempts: true, lastError: true }, orderBy: { createdAt: 'desc' }, take: 5 }),
+        this.prisma.arafSubmission.findMany({ where: { status: { in: ['RETRY_SCHEDULED', 'UNCERTAIN', 'FAILED', 'SUBMITTING'] } }, select: { status: true, attempts: true, lastError: true }, orderBy: { updatedAt: 'desc' }, take: 5 }),
+      ]);
+      const clean = (m: string | null) => (m ?? '').replace(/\S+@\S+/g, '<email>').replace(/["'`][^"'`]*["'`]/g, '<value>').replace(/\d+/g, '#').replace(/[\n\r"\\]/g, ' ').slice(0, 120);
+      for (const e of stuck) lines.push(`araf_outbox_stuck{type="${e.type}",attempts="${e.attempts}",error="${clean(e.lastError)}"} 1`);
+      for (const s2 of submissions) lines.push(`araf_submission_stuck{status="${s2.status}",attempts="${s2.attempts}",error="${clean(s2.lastError)}"} 1`);
+    }
     res.setHeader('Content-Type', 'text/plain; version=0.0.4');
     res.send(lines.join('\n') + '\n');
   }

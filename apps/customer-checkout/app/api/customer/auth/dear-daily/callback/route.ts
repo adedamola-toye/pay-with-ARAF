@@ -82,9 +82,11 @@ export async function GET(req: NextRequest) {
     path: '/',
     maxAge: 12 * 60 * 60,
   });
+  out.cookies.delete(COOKIE);
+  // Forward the API's session cookie LAST: NextResponse.cookies.set/delete rewrite the whole set-cookie header from
+  // their own list, so a raw header appended before them is silently dropped (the customer came back signed out).
   const headersWithGetSetCookie = r.headers as Headers & { getSetCookie?: () => string[] };
   const setCookies = headersWithGetSetCookie.getSetCookie?.() ?? [];
   for (const cookie of setCookies) out.headers.append('set-cookie', cookie);
-  out.cookies.delete(COOKIE);
   return out;
 }
