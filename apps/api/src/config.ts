@@ -91,6 +91,12 @@ const schema = z.object({
   CARD_CHECK_AMOUNT_KOBO: z.coerce.number().int().min(5000).max(100000).default(5000),
   /** Customers must add a backup card before booking (true) or may skip it (false). */
   BACKUP_CARD_REQUIRED: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
+  /**
+   * How repayments are collected. ALTBANK (default): a standing debit on the customer's own Alternative Bank account,
+   * authorised in the checkout with a one-time code (the repayment account is always an AltBank account).
+   * REMITA: an e-mandate authorised on Remita's page (for collecting from other banks).
+   */
+  REPAYMENT_MANDATE_PROVIDER: z.enum(['ALTBANK', 'REMITA']).default('ALTBANK'),
   /** Enables BVN/credit/financing steps only after the approved ARAF integration is ready. */
   CUSTOMER_FINANCING_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   /** Checkout sessions must carry a customer reference and link-token hash, so only the owner can open them. */

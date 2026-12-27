@@ -35,7 +35,7 @@ export const CONSENTS = {
   THIRD_PARTY_ANALYSIS: { version: '2026-11.1', required: false, basis: 'CONSENT', provider: 'Periculum', text: 'I authorise Periculum to analyse my statement on behalf of The Alternative Bank.' },
   DATA_SHARING: { version: '2026-11.1', required: false, basis: 'CONSENT', provider: 'Merchant', text: 'I agree that the merchant will be told the status of my application (never my credit details).' },
   FINANCING_TERMS: { version: '2026-11.1', required: false, basis: 'CONTRACT', provider: null, text: 'I have read the indicative offer and request The Alternative Bank to process my financing application.' },
-  MANDATE: { version: '2026-11.1', required: false, basis: 'CONSENT', provider: 'Remita', text: 'I authorise a direct debit mandate for my repayments.' },
+  MANDATE: { version: '2026-12.1', required: false, basis: 'CONSENT', provider: 'The Alternative Bank', text: 'I authorise a direct debit on my repayment account for my monthly repayments.' },
   MARKETING: { version: '2026-11.1', required: false, basis: 'CONSENT', provider: null, text: 'Send me news and offers from The Alternative Bank (optional).' },
 } as const;
 
@@ -527,7 +527,7 @@ export class JourneyService {
     return { otp_sent_to: sent.sentTo, expires_in_seconds: OTP_TTL_MS / 1000, resend_available_in_seconds: OTP_RESEND_MS / 1000, challenge_id: sent.id };
   }
 
-  async issueOtp(app: FinancingApplication, purpose: 'IDENTITY' | 'RESUME' | 'DOCUMENT_SIGNING' | 'SALE_CONTRACT', phone: string, req: AuthedRequest, identityVerificationId?: string) {
+  async issueOtp(app: FinancingApplication, purpose: 'IDENTITY' | 'RESUME' | 'DOCUMENT_SIGNING' | 'SALE_CONTRACT' | 'MANDATE_AUTHORISATION', phone: string, req: AuthedRequest, identityVerificationId?: string) {
     const last = await this.prisma.otpChallenge.findFirst({ where: { applicationId: app.id, purpose, consumedAt: null, invalidatedAt: null }, orderBy: { createdAt: 'desc' } });
     if (last && last.resendAvailableAt.getTime() > Date.now()) throw new AppError('OTP_RESEND_COOLDOWN', { retry_after_seconds: Math.ceil((last.resendAvailableAt.getTime() - Date.now()) / 1000) });
     await this.rateLimit.hit(`otp-send:${app.id}`, 6, 3600);
@@ -1143,7 +1143,8 @@ export class JourneyService {
       equity: { ...equityView(app), from_merchant: await this.equityFromMerchant(app), purchase_amount: n(app.purchaseAmountKobo), financed_amount: n(app.purchaseAmountKobo - app.contributionAmountKobo), pay_url: equityView(app).payable ? session.returnUrl : null },
       annual_profit_rate_percent: app.annualProfitRateBps / 100,
       documents: docs.map((d) => ({ id: d.id, type: d.docType, version: d.version, status: d.status, signed_at: d.signedAt })),
-      mandate: mandate ? { status: mandate.status, reference: mandate.mandateReference, failure: mandate.failureCode } : null,
+      // A mandate not yet started (or to be retried) follows the current setting; one in progress keeps its provider.
+      mandate: mandate ? { status: mandate.status, provider: ['NOT_STARTED', 'FAILED', 'EXPIRED'].includes(mandate.status) ? this.config.REPAYMENT_MANDATE_PROVIDER : mandate.provider, reference: mandate.mandateReference, failure: mandate.failureCode } : null,
       repayment_card: await this.repaymentCardView(app.id),
       vendor_payment: payment ? { status: payment.status, confirmed_at: payment.confirmedAt, simulated: payment.isSimulated } : null,
       release: release ? { status: release.status, reference: release.reference, authorized_at: release.authorizedAt } : null,

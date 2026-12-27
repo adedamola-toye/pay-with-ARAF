@@ -130,6 +130,14 @@ export interface CoreBankingProvider {
     ctx: CallContext,
   ): Promise<{ status: 'BOOKED'; bookingReference: string } | { status: 'FAILED'; reason: string }>;
   queryBooking(idempotencyKey: string, ctx: CallContext): Promise<{ status: 'BOOKED' | 'FAILED' | 'NOT_FOUND'; bookingReference?: string }>;
+  /**
+   * Standing debit instruction on the customer's own Alternative Bank account for the repayments (the Bank
+   * collecting from its own customer, authorised by the customer with a one-time code). Idempotent per key.
+   */
+  createStandingDebit(
+    input: { idempotencyKey: string; accountNumber: string; instalmentAmount: bigint; instalments: number; firstDebitDate: string; reference: string },
+    ctx: CallContext,
+  ): Promise<{ status: 'ACTIVE'; mandateReference: string } | { status: 'FAILED'; reason: string }>;
 }
 
 // ---- Account opening -------------------------------------------------------------------

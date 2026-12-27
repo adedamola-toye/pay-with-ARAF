@@ -207,6 +207,16 @@ export class SandboxAltBankProvider implements BankAccountProvider, CoreBankingP
     const existing = await this.deps.store.get<{ status: 'BOOKED' | 'FAILED'; bookingReference?: string }>('CORE_BOOKING', idempotencyKey);
     return existing ? { status: existing.status, bookingReference: existing.bookingReference } : { status: 'NOT_FOUND' as const };
   }
+
+  /** Sandbox standing debit: active for any sandbox account, idempotent per key. No money ever moves. */
+  async createStandingDebit(input: { idempotencyKey: string; accountNumber: string; instalmentAmount: bigint; instalments: number; firstDebitDate: string; reference: string }) {
+    const existing = await this.deps.store.get<{ mandateReference: string }>('CORE_STANDING_DEBIT', input.idempotencyKey);
+    if (existing) return { status: 'ACTIVE' as const, mandateReference: existing.mandateReference };
+    if (!/^\d{10}$/.test(input.accountNumber) || input.instalmentAmount <= 0n || input.instalments < 1) return { status: 'FAILED' as const, reason: 'INVALID_INSTRUCTION' };
+    const mandateReference = `ALTDD-SBX-${input.reference}`;
+    await this.deps.store.put('CORE_STANDING_DEBIT', input.idempotencyKey, { mandateReference, accountLast4: input.accountNumber.slice(-4) });
+    return { status: 'ACTIVE' as const, mandateReference };
+  }
 }
 
 function monthsBetween(from: string, to: string): number {

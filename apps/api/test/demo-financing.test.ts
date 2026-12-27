@@ -58,7 +58,7 @@ class FakeDearDaily {
   }
 }
 
-const ENV = ['ARAF_DD_HANDOFF_EXCHANGE_URL', 'ARAF_DD_HANDOFF_SECRET', 'ARAF_DD_HANDOFF_CLIENT_ID', 'ARAF_DD_HANDOFF_CALLBACK_URL', 'CUSTOMER_FINANCING_ENABLED', 'SANDBOX_DEMO_FINANCING', 'SANDBOX_DEMO_STEP_DELAY_MS', 'DD_APP_URL', 'DD_ARAF_HANDOFF_SECRET', 'DD_ARAF_HANDOFF_PUBLIC_KEY'] as const;
+const ENV = ['ARAF_DD_HANDOFF_EXCHANGE_URL', 'ARAF_DD_HANDOFF_SECRET', 'ARAF_DD_HANDOFF_CLIENT_ID', 'ARAF_DD_HANDOFF_CALLBACK_URL', 'CUSTOMER_FINANCING_ENABLED', 'SANDBOX_DEMO_FINANCING', 'SANDBOX_DEMO_STEP_DELAY_MS', 'DD_APP_URL', 'DD_ARAF_HANDOFF_SECRET', 'DD_ARAF_HANDOFF_PUBLIC_KEY', 'REPAYMENT_MANDATE_PROVIDER'] as const;
 
 describe('Sandbox demo financing: Dear & Daily order to a simulated, verified release', () => {
   let h: Harness;
@@ -71,7 +71,7 @@ describe('Sandbox demo financing: Dear & Daily order to a simulated, verified re
     await dd.start();
     for (const k of ENV) saved[k] = process.env[k];
     // Only the demo switch: financing itself is NOT switched on separately.
-    Object.assign(process.env, { ARAF_DD_HANDOFF_EXCHANGE_URL: `${dd.url}/api/araf/handoff/exchange`, ARAF_DD_HANDOFF_SECRET: SECRET, ARAF_DD_HANDOFF_CLIENT_ID: CLIENT_ID, ARAF_DD_HANDOFF_CALLBACK_URL: CALLBACK, CUSTOMER_FINANCING_ENABLED: 'false', SANDBOX_DEMO_FINANCING: 'true', SANDBOX_DEMO_STEP_DELAY_MS: '0', DD_APP_URL: dd.url, DD_ARAF_HANDOFF_SECRET: DD_PURCHASE_SECRET, DD_ARAF_HANDOFF_PUBLIC_KEY: DD_PUBLIC_DER_B64 });
+    Object.assign(process.env, { ARAF_DD_HANDOFF_EXCHANGE_URL: `${dd.url}/api/araf/handoff/exchange`, ARAF_DD_HANDOFF_SECRET: SECRET, ARAF_DD_HANDOFF_CLIENT_ID: CLIENT_ID, ARAF_DD_HANDOFF_CALLBACK_URL: CALLBACK, CUSTOMER_FINANCING_ENABLED: 'false', SANDBOX_DEMO_FINANCING: 'true', SANDBOX_DEMO_STEP_DELAY_MS: '0', DD_APP_URL: dd.url, DD_ARAF_HANDOFF_SECRET: DD_PURCHASE_SECRET, DD_ARAF_HANDOFF_PUBLIC_KEY: DD_PUBLIC_DER_B64, REPAYMENT_MANDATE_PROVIDER: 'ALTBANK' });
     h = await createHarness();
     mall = await onboardPartner(h, { name: 'Dear & Daily Demo' });
     const wh = await mall.portal.post('/api/partner-portal/webhooks', { url: h.receiver.url, events: [] });
@@ -186,9 +186,23 @@ describe('Sandbox demo financing: Dear & Daily order to a simulated, verified re
     // Customer signs, sets up the mandate and the backup card.
     await c.post('/documents/otp', { purpose: 'DOCUMENT_SIGNING' });
     expect((await c.post('/documents/sign', { code: await latestOtp(h, sessionId) })).body.state).toBe('MANDATE_PENDING');
-    const m = await c.post('/mandate/start');
-    await request(h.http).post(`/api/sandbox/remita/${m.body.authorization_url.split('/').pop()}/authorize`).send({ approve: true });
-    await c.post('/mandate/verify');
+    // Repayments: a standing debit on the customer's own AltBank account, authorised with a code. No Remita.
+    expect((await c.state()).mandate.provider).toBe('ALTBANK');
+    expect((await c.post('/mandate/start')).body.error.code).toBe('INVALID_STATE');
+    expect((await c.post('/mandate/authorise', { code: '000000' })).status).toBeGreaterThanOrEqual(400); // no code issued yet
+    await c.post('/documents/otp', { purpose: 'MANDATE_AUTHORISATION' });
+    const wrong = await c.post('/mandate/authorise', { code: '000001' });
+    expect(wrong.status).toBeGreaterThanOrEqual(400);
+    await c.post('/documents/otp', { purpose: 'MANDATE_AUTHORISATION' });
+    const authorised = await c.post('/mandate/authorise', { code: await latestOtp(h, sessionId) });
+    expect(authorised.body.mandate).toMatchObject({ status: 'ACTIVE', provider: 'ALTBANK' });
+    expect(authorised.body.mandate.reference).toMatch(/^ALTDD-SBX-/);
+    expect(authorised.body.state).toBe('MANDATE_PENDING'); // the backup card is still required
+    expect((await c.post('/documents/otp', { purpose: 'MANDATE_AUTHORISATION' })).body.error.code).toBe('INVALID_STATE');
+    const mrow = await h.prisma.repaymentMandate.findUniqueOrThrow({ where: { applicationId: (await app()).id } });
+    expect(mrow.provider).toBe('ALTBANK');
+    const hist = await h.prisma.stateTransition.findMany({ where: { machine: 'MANDATE', entityId: mrow.id }, orderBy: { createdAt: 'asc' } });
+    expect(hist.map((t) => t.toState)).toEqual(['INITIATED', 'AWAITING_AUTHORIZATION', 'ACTIVE']);
     expect((await linkBackupCard(h, c)).body.state).toBe('BOOKING_PENDING');
 
     // The demo officer books, raises the payment, the approver approves it, the simulator "pays", possession recorded.
