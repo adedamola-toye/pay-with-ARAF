@@ -5,8 +5,9 @@ import { acceptWithSignoff, cart, createCheckout, monoStatement, onboardPartner,
 import { AccountService } from '../src/customer-account/account.service';
 import { CryptoService } from '../src/common/crypto.service';
 
-const BVN = '22200000001';
-const DOB = '1990-04-12';
+// A BVN no other test file uses: these tests check the FIRST registration of a customer (shared test DB).
+const BVN = '22200000021';
+const DOB = '1991-05-21';
 
 /** ARAF customer registration, cross-merchant identity, dashboard access, sign-off and isolation. */
 describe('ARAF customer accounts', () => {

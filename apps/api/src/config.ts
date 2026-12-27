@@ -150,9 +150,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (c.PLATFORM_ENVIRONMENT === 'PRODUCTION' && !isProd) problems.push('PRODUCTION records may only be served by APP_ENV=production');
   if (c.LIVE_OPERATIONS_ENABLED && !isProd) problems.push('LIVE_OPERATIONS_ENABLED is only valid in production');
   if (!(c.ENCRYPTION_ACTIVE_KEY in c.ENCRYPTION_KEYS)) problems.push('ENCRYPTION_ACTIVE_KEY not present in ENCRYPTION_KEYS');
-  const smtp = !!(c.SMTP_HOST || c.SMTP_USER || c.SMTP_PASS);
+  // Resend wins when both email services are configured: the SMTP settings are then ignored (with a warning)
+  // rather than stopping the server, so a leftover SMTP setting can never block a deploy.
+  const smtpSet = !!(c.SMTP_HOST || c.SMTP_USER || c.SMTP_PASS);
+  if (smtpSet && c.RESEND_API_KEY) console.warn('[config] Both RESEND_API_KEY and SMTP_* are set: email is sent with Resend and the SMTP settings are ignored.');
+  const smtp = smtpSet && !c.RESEND_API_KEY;
   if (smtp && !(c.SMTP_HOST && c.SMTP_USER && c.SMTP_PASS)) problems.push('SMTP_HOST, SMTP_USER and SMTP_PASS must all be set to send email by SMTP');
-  if (smtp && c.RESEND_API_KEY) problems.push('Choose one email service: set either RESEND_API_KEY or the SMTP_* settings, not both');
   if ((c.RESEND_API_KEY || smtp) && !c.EMAIL_FROM) problems.push('EMAIL_FROM is required when an email service (Resend or SMTP) is set');
   if (!c.RESEND_API_KEY && !smtp && c.EMAIL_FROM) problems.push('EMAIL_FROM needs an email service: set RESEND_API_KEY or the SMTP_* settings');
   if ((c.ARAF_MODE === 'connected' || c.ARAF_SSO_ENABLED) && (!c.ARAF_BASE_URL || !c.ARAF_INTEGRATION_SECRET)) problems.push('ARAF_BASE_URL and ARAF_INTEGRATION_SECRET are required to connect to ARAF');

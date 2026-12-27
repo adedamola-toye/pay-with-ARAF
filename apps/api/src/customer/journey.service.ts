@@ -200,6 +200,14 @@ export class JourneyService {
     }
   }
 
+  /** Approved partner origins that may frame this checkout. Unknown sessions get an empty list (never framed). */
+  async embedOrigins(sessionId: string): Promise<{ embed_origins: string[] }> {
+    const session = await this.prisma.checkoutSession.findUnique({ where: { id: sessionId }, select: { partnerId: true, environment: true } });
+    if (!session) return { embed_origins: [] };
+    const rows = await this.prisma.partnerDomain.findMany({ where: { partnerId: session.partnerId, environment: session.environment, kind: 'RETURN_URL_ORIGIN', approved: true }, select: { value: true } });
+    return { embed_origins: rows.map((d) => d.value) };
+  }
+
   async summary(sessionId: string, req?: AuthedRequest) {
     const { session, app } = await this.appBySession(sessionId);
     // DD-originated purchases require authenticated portal identity bound to the same DD customer.

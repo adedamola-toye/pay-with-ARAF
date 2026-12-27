@@ -116,7 +116,9 @@ describe('Customer email over SMTP', () => {
     const base = { ...process.env, SMTP_HOST: undefined, SMTP_USER: undefined, SMTP_PASS: undefined, EMAIL_FROM: undefined, RESEND_API_KEY: undefined };
     expect(() => loadConfig({ ...base, SMTP_HOST: 'smtp-relay.brevo.com' })).toThrow(/SMTP_HOST, SMTP_USER and SMTP_PASS/);
     expect(() => loadConfig({ ...base, SMTP_HOST: 'smtp-relay.brevo.com', SMTP_USER: 'me@example.com', SMTP_PASS: 'x'.repeat(12) })).toThrow(/EMAIL_FROM is required/);
-    expect(() => loadConfig({ ...base, SMTP_HOST: 'smtp-relay.brevo.com', SMTP_USER: 'me@example.com', SMTP_PASS: 'x'.repeat(12), EMAIL_FROM: 'a@b.co', RESEND_API_KEY: 're_x' })).toThrow(/Choose one email service/);
+    // Both set: Resend is used and the SMTP settings are ignored (even half-filled ones), so the server still starts.
+    expect(() => loadConfig({ ...base, SMTP_HOST: 'smtp-relay.brevo.com', SMTP_USER: 'me@example.com', SMTP_PASS: 'x'.repeat(12), EMAIL_FROM: 'a@b.co', RESEND_API_KEY: 're_x' })).not.toThrow();
+    expect(() => loadConfig({ ...base, SMTP_HOST: 'smtp-relay.brevo.com', EMAIL_FROM: 'a@b.co', RESEND_API_KEY: 're_x' })).not.toThrow();
     expect(() => loadConfig({ ...base, SMTP_HOST: 'smtp-relay.brevo.com', SMTP_USER: 'me@example.com', SMTP_PASS: 'x'.repeat(12), EMAIL_FROM: 'a@b.co', SMTP_PORT: '25' })).toThrow(/SMTP_PORT/);
     expect(loadConfig({ ...base, SMTP_HOST: 'smtp-relay.brevo.com', SMTP_USER: 'me@example.com', SMTP_PASS: 'x'.repeat(12), EMAIL_FROM: 'Dear & Daily <no-reply@example.com>' }).SMTP_PORT).toBe(587);
   });

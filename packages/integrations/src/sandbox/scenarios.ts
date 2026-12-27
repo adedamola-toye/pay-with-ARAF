@@ -75,6 +75,14 @@ export const SANDBOX_IDENTITIES: SandboxIdentity[] = [
     statement: salary(SPEC_EXAMPLE_SALARY), suggestedPath: 'AltBank statement → offer → ARAF → payment → release',
   },
   {
+    scenario: 'GOOD_EXISTING_CUSTOMER_2',
+    title: 'Good credit · existing AltBank customer (second shopper)',
+    description: 'Same profile as the first good customer, for a second shopper or tester at the same time: SeedScore 712, 12 months of salary history.',
+    bvn: '22200000021', dateOfBirth: '1991-05-21', firstName: 'Kemi', lastName: 'Adebayo-Test', phone: '+2348030000021',
+    score: 712, bureauObligationsNaira: 50_000, existingExposureNaira: 0, hasAltBankAccount: true, altBankHistoryMonths: 12,
+    statement: salary(SPEC_EXAMPLE_SALARY), suggestedPath: 'AltBank statement → offer → ARAF → payment → release',
+  },
+  {
     scenario: 'GOOD_NEW_CUSTOMER',
     title: 'Good credit · new to AltBank',
     description: 'SeedScore 684. No AltBank account → account opening (can be interrupted and resumed). New account has no history → use Mono or PDF.',

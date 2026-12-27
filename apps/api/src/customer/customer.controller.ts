@@ -38,6 +38,17 @@ export class CustomerController {
   }
 
   /**
+   * Websites allowed to show this checkout in an iframe (the partner's approved origins). Used by the checkout
+   * app's framing policy, which has no customer cookie: unlike the summary it never depends on who is asking and
+   * reveals nothing about the order or the customer.
+   */
+  @Get('embed-origins')
+  @Public()
+  embedOrigins(@Param('sessionId') sessionId: string) {
+    return this.journey.embedOrigins(sessionId);
+  }
+
+  /**
    * Link the authenticated customer account to a linked checkout with its single-use token. Customer account
    * sign-in is not available in this branch, so the call is refused with SIGN_IN_REQUIRED.
    */

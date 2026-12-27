@@ -101,6 +101,14 @@ describe('Dear & Daily sign-in into the customer\'s own checkout', () => {
     expect(anon.body.error.code).toBe('SIGN_IN_REQUIRED');
     expect(JSON.stringify(anon.body)).not.toContain(order);
 
+    // ...but the checkout page's framing policy (no cookie) still learns which websites may show it in their
+    // panel, and nothing else. Without this the Dear & Daily panel stayed blank (frame-ancestors 'none').
+    const frame = await request(h.http).get(`${path}/embed-origins`);
+    expect(frame.status).toBe(200);
+    expect(frame.body).toEqual({ embed_origins: expect.arrayContaining([expect.stringMatching(/^https?:\/\//)]) });
+    expect(JSON.stringify(frame.body)).not.toContain(order);
+    expect((await request(h.http).get('/api/checkout/sessions/cs_test_doesnotexist000/embed-origins')).body).toEqual({ embed_origins: [] });
+
     // Mr A, signed in through Dear & Daily, sees the cart Dear & Daily sent.
     const a = await signedInAs(mrA);
     const mine = await a.get(path);

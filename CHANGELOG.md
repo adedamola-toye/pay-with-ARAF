@@ -16,6 +16,13 @@
   are accepted, so a live key can never bring a real person's credit data into the demo. Periculum stays simulated.
 - Email by SMTP (e.g. Brevo) as an alternative to Resend: `SMTP_HOST`, `SMTP_PORT` (587/465), `SMTP_USER`,
   `SMTP_PASS` + `EMAIL_FROM`. TLS is required. Test `test/email-smtp.test.ts` (checkout code, approved, declined).
+- Signed-in Dear & Daily checkouts no longer open as a blank panel: the checkout app's framing policy reads the
+  approved websites from a new cookie-free endpoint (`GET /api/checkout/sessions/:id/embed-origins`) instead of the
+  summary, which hides everything from a request without the customer's cookie. Falls back to the summary on older APIs.
+- New sandbox shopper BVN 22200000021 (good credit, second shopper); the customer-account tests use it so they no
+  longer depend on test file order.
+- Email settings no longer stop the server: when both Resend and SMTP are set, Resend is used and the SMTP
+  settings are ignored with a warning (previously the API refused to start, which kept Render on the old build).
 - Customer order emails: "You chose Pay with ARAF for order …" the moment a checkout is created (new template
   `CHECKOUT_STARTED`), and "Financing application received" when a Dear & Daily short-demo checkout is submitted.
   Migration `20261223150000_customer_order_emails` inserts any missing customer email templates (never overwrites).

@@ -19,7 +19,11 @@ async function originsFor(sessionId: string): Promise<string[]> {
   const hit = cache.get(sessionId);
   if (hit && Date.now() - hit.at < 60_000) return hit.origins;
   try {
-    const r = await fetch(`${API_URL}/api/checkout/sessions/${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
+    // The dedicated lookup works for every checkout; the summary hides everything (including the embed origins)
+    // from a request without the customer's cookie, which made signed-in Dear & Daily checkouts unframeable.
+    // Older APIs without it (404) fall back to the summary.
+    let r = await fetch(`${API_URL}/api/checkout/sessions/${encodeURIComponent(sessionId)}/embed-origins`, { cache: 'no-store' });
+    if (r.status === 404) r = await fetch(`${API_URL}/api/checkout/sessions/${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
     if (!r.ok) return [];
     const body = (await r.json()) as { embed_origins?: string[] };
     const origins = (body.embed_origins ?? []).filter((o) => ORIGIN_RE.test(o));
