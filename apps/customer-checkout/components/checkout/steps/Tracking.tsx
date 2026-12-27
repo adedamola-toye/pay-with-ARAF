@@ -187,7 +187,7 @@ function DocumentsList() {
 }
 
 /** Request a one-time code, then confirm an action with it. */
-function OtpConfirm({ purpose, endpoint, cta, confirmLabel, onPreconditions }: { purpose: 'DOCUMENT_SIGNING' | 'SALE_CONTRACT'; endpoint: string; cta: string; confirmLabel: string; onPreconditions?: (e: unknown) => boolean }) {
+function OtpConfirm({ purpose, endpoint, cta, confirmLabel, onPreconditions }: { purpose: 'DOCUMENT_SIGNING' | 'SALE_CONTRACT' | 'MANDATE_AUTHORISATION'; endpoint: string; cta: string; confirmLabel: string; onPreconditions?: (e: unknown) => boolean }) {
   const { api, base, notifyOtpSent } = useCheckout();
   const { busy, error, run } = useAction();
   const [sent, setSent] = useState<{ to: string | null } | null>(null);
@@ -389,6 +389,29 @@ function BackupCardSetup() {
 }
 
 function MandateSetup() {
+  const { view } = useCheckout();
+  return view.mandate?.provider === 'REMITA' ? <RemitaMandateSetup /> : <AltBankMandateSetup />;
+}
+
+/** The Bank collects from its own customer's Alternative Bank account: authorised here with a one-time code. */
+function AltBankMandateSetup() {
+  const { view } = useCheckout();
+  const failed = view.mandate?.status === 'FAILED';
+  const amount = view.offer ? formatNaira(view.offer.monthly_repayment) : 'your instalment';
+  const account = view.account?.account_number ?? 'your Alternative Bank account';
+  return (
+    <ActionBox title={failed ? 'Your repayment debit wasn’t set up' : 'Authorise your monthly repayments'}>
+      <p className="text-sm text-muted">
+        {failed
+          ? 'Please try again. If it keeps failing, contact support.'
+          : `The Alternative Bank will debit ${amount} each month from ${account}${view.offer ? ` for ${view.offer.tenor_months} months` : ''}. Confirm with a one-time code — no other website is involved.`}
+      </p>
+      <OtpConfirm purpose="MANDATE_AUTHORISATION" endpoint="mandate/authorise" cta={`Authorise ${amount} monthly debit from ${account}`} confirmLabel="Authorise my repayments" />
+    </ActionBox>
+  );
+}
+
+function RemitaMandateSetup() {
   const { api, base, view } = useCheckout();
   const { busy, error, run } = useAction();
   const failed = view.mandate?.status === 'FAILED';

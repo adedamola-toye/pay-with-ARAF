@@ -267,7 +267,7 @@ export class CustomerController {
   @HttpCode(200)
   @Customer()
   documentsOtp(@Body() body: unknown, @Ctx() req: AuthedRequest) {
-    const { purpose } = z.object({ purpose: z.enum(['DOCUMENT_SIGNING', 'SALE_CONTRACT']) }).strict().parse(body);
+    const { purpose } = z.object({ purpose: z.enum(['DOCUMENT_SIGNING', 'SALE_CONTRACT', 'MANDATE_AUTHORISATION']) }).strict().parse(body);
     return this.ops.requestSigningOtp(this.appId(req), purpose, req);
   }
 
@@ -283,6 +283,14 @@ export class CustomerController {
   @Customer()
   mandate(@Ctx() req: AuthedRequest) {
     return this.ops.startMandate(this.appId(req), req);
+  }
+
+  /** AltBank standing debit, confirmed with the one-time code from documents/otp (purpose MANDATE_AUTHORISATION). */
+  @Post('mandate/authorise')
+  @HttpCode(200)
+  @Customer()
+  mandateAuthorise(@Body() body: unknown, @Ctx() req: AuthedRequest) {
+    return this.ops.authoriseAltbankMandate(this.appId(req), body, req);
   }
 
   @Post('mandate/verify')

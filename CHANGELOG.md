@@ -2,6 +2,7 @@
 
 ## Unreleased — Sandbox demo financing (no Bank connection, no money)
 ### Added
+- Repayments are collected by a standing debit on the customer's own Alternative Bank account, which they authorise in the checkout with a one-time code (`POST mandate/authorise`, OTP purpose `MANDATE_AUTHORISATION`). This replaces the Remita page. `REPAYMENT_MANDATE_PROVIDER` defaults to `ALTBANK`; `REMITA` is still available. The sandbox core banking returns an `ALTDD-SBX-` reference, and the live adapter fails closed until the Bank's API spec exists. Whether the Bank also needs a NIBSS/Remita e-mandate for its own customers is still to be confirmed.
 - `SANDBOX_DEMO_FINANCING=true` turns on the full financing journey in a sandbox deployment without the Bank
   connection. The customer does every customer step with a sandbox test BVN (a real BVN is not found).
 - Demo officer (`DemoOfficerService`, in the worker): does the Bank staff steps through the normal services, state

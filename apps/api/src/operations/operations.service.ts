@@ -180,7 +180,7 @@ export class OperationsService implements OnModuleInit {
     await this.issueDocument(tx, app, 'PROMISE_TO_PURCHASE');
     await this.issueDocument(tx, app, 'OFFER_LETTER');
     await this.issueDocument(tx, app, 'VENDOR_INVOICE');
-    await tx.repaymentMandate.upsert({ where: { applicationId: app.id }, create: { applicationId: app.id, provider: 'REMITA', status: 'NOT_STARTED' }, update: {} });
+    await tx.repaymentMandate.upsert({ where: { applicationId: app.id }, create: { applicationId: app.id, provider: this.config.REPAYMENT_MANDATE_PROVIDER, status: 'NOT_STARTED' }, update: {} });
     await this.state.transitionApplication(tx, app, 'DOCUMENTATION_PENDING', actor);
     await this.journey.notifyCustomer(tx, app, 'FINANCING_APPROVED');
     if (app.contributionAmountKobo > 0n && !app.contributionVerified) await this.journey.notifyCustomer(tx, app, 'EQUITY_PAYABLE');
@@ -192,10 +192,14 @@ export class OperationsService implements OnModuleInit {
     return renderSimplePdf(doc.docType.replace(/_/g, ' '), doc.content.split('\n').flatMap((l) => l.match(/.{1,95}(\s|$)/g)?.map((x) => x.trim()) ?? ['']));
   }
 
-  async requestSigningOtp(applicationId: string, purpose: 'DOCUMENT_SIGNING' | 'SALE_CONTRACT', req: AuthedRequest) {
+  async requestSigningOtp(applicationId: string, purpose: 'DOCUMENT_SIGNING' | 'SALE_CONTRACT' | 'MANDATE_AUTHORISATION', req: AuthedRequest) {
     const app = await this.prisma.financingApplication.findUniqueOrThrow({ where: { id: applicationId } });
-    const expected = purpose === 'DOCUMENT_SIGNING' ? 'DOCUMENTATION_PENDING' : 'VENDOR_PAYMENT_CONFIRMED';
+    const expected = purpose === 'DOCUMENT_SIGNING' ? 'DOCUMENTATION_PENDING' : purpose === 'MANDATE_AUTHORISATION' ? 'MANDATE_PENDING' : 'VENDOR_PAYMENT_CONFIRMED';
     if (app.status !== expected) throw new AppError('INVALID_STATE');
+    if (purpose === 'MANDATE_AUTHORISATION') {
+      const m = await this.prisma.repaymentMandate.findUnique({ where: { applicationId } });
+      if (!m || this.config.REPAYMENT_MANDATE_PROVIDER !== 'ALTBANK' || !['NOT_STARTED', 'FAILED', 'EXPIRED'].includes(m.status)) throw new AppError('INVALID_STATE');
+    }
     const idv = await this.prisma.identityVerification.findFirstOrThrow({ where: { applicationId, status: 'VERIFIED' } });
     const phone = this.crypto.decrypt(idv.phoneEncrypted!, `idv:${applicationId}`);
     const sent = await this.journey.issueOtp(app, purpose, phone, req);
@@ -221,10 +225,62 @@ export class OperationsService implements OnModuleInit {
 
   // ---- Repayment mandate (Remita) --------------------------------------------------------
 
+  /**
+   * AltBank standing debit: the customer authorises, with a one-time code, the Bank debiting their own Alternative
+   * Bank account for the instalments. No third-party page. The live core-banking adapter fails closed until it exists.
+   */
+  async authoriseAltbankMandate(applicationId: string, body: unknown, req: AuthedRequest) {
+    const { code } = z.object({ code: z.string().regex(/^\d{6}$/) }).strict().parse(body);
+    const app0 = await this.prisma.financingApplication.findUniqueOrThrow({ where: { id: applicationId } });
+    if (app0.status !== 'MANDATE_PENDING') throw new AppError('INVALID_STATE');
+    const mandate0 = await this.prisma.repaymentMandate.findUniqueOrThrow({ where: { applicationId } });
+    if (this.config.REPAYMENT_MANDATE_PROVIDER !== 'ALTBANK' || !['NOT_STARTED', 'FAILED', 'EXPIRED'].includes(mandate0.status)) throw new AppError('INVALID_STATE');
+    await this.journey.consumeOtp(app0, 'MANDATE_AUTHORISATION', code, req);
+    const [offer, account] = await Promise.all([
+      this.prisma.financingOffer.findFirstOrThrow({ where: { applicationId, status: 'ACCEPTED' } }),
+      this.prisma.customerAccount.findUniqueOrThrow({ where: { id: app0.selectedAccountId! } }),
+    ]);
+    const c = this.callCtx(app0, req.correlationId);
+    const res = await this.providers.call(app0.environment, 'ALTBANK', 'create_standing_debit', c, () =>
+      this.providers.for(app0.environment).coreBanking.createStandingDebit(
+        {
+          idempotencyKey: `mandate-${mandate0.id}`,
+          accountNumber: this.crypto.decrypt(account.accountNumberEncrypted, `acct:${account.customerId}`),
+          instalmentAmount: offer.monthlyRepaymentKobo,
+          instalments: offer.tenorMonths,
+          firstDebitDate: new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10),
+          reference: app0.reference,
+        },
+        c,
+      ),
+    );
+    await this.prisma.$transaction(async (tx) => {
+      const locked = await this.ctx.lockApplication(tx, applicationId);
+      const m = await tx.repaymentMandate.findUniqueOrThrow({ where: { applicationId } });
+      if (!['NOT_STARTED', 'FAILED', 'EXPIRED'].includes(m.status)) return;
+      await this.journey.recordConsents(applicationId, ['MANDATE'], req, tx);
+      await this.state.recordTransition(tx, 'MANDATE', m.id, m.status, 'INITIATED', req.actor, applicationId);
+      await this.state.recordTransition(tx, 'MANDATE', m.id, 'INITIATED', 'AWAITING_AUTHORIZATION', req.actor, applicationId);
+      if (res.status === 'ACTIVE') {
+        await tx.repaymentMandate.update({ where: { id: m.id }, data: { provider: 'ALTBANK', status: 'ACTIVE', mandateReference: res.mandateReference, authorizationUrl: null, failureCode: null, activatedAt: new Date(), verifiedAt: new Date() } });
+        await this.state.recordTransition(tx, 'MANDATE', m.id, 'AWAITING_AUTHORIZATION', 'ACTIVE', req.actor, applicationId);
+        await this.satisfy(tx, applicationId, 'MANDATE_ACTIVE', req.actor, res.mandateReference);
+        await this.ctx.resolveExceptions(tx, applicationId, ['MANDATE_FAILURE'], 'Standing debit active', req.actor);
+        await this.completeRepaymentSetupIfReady(tx, applicationId, req.actor);
+      } else {
+        await tx.repaymentMandate.update({ where: { id: m.id }, data: { provider: 'ALTBANK', status: 'FAILED', failureCode: res.reason } });
+        await this.state.recordTransition(tx, 'MANDATE', m.id, 'AWAITING_AUTHORIZATION', 'FAILED', req.actor, applicationId, res.reason);
+        await this.ctx.raiseException(tx, { code: 'MANDATE_FAILURE', category: 'MANDATE', application: locked, severity: 'MEDIUM', responsibleTeam: 'OPERATIONS', retryEligible: true, detail: `AltBank standing debit failed: ${res.reason}. Customer may retry.`, customerMessage: 'Your repayment debit could not be set up. Please try again or contact support.' }, req.actor);
+      }
+    });
+    return this.journey.view(applicationId, req);
+  }
+
   async startMandate(applicationId: string, req: AuthedRequest) {
     const app = await this.prisma.financingApplication.findUniqueOrThrow({ where: { id: applicationId } });
     if (app.status !== 'MANDATE_PENDING') throw new AppError('INVALID_STATE');
     const mandate = await this.prisma.repaymentMandate.findUniqueOrThrow({ where: { applicationId } });
+    if (['NOT_STARTED', 'FAILED', 'EXPIRED'].includes(mandate.status) ? this.config.REPAYMENT_MANDATE_PROVIDER === 'ALTBANK' : mandate.provider === 'ALTBANK') throw new AppError('INVALID_STATE', undefined, 'Authorise the AltBank debit with a one-time code');
     if (mandate.status === 'AWAITING_AUTHORIZATION' && mandate.authorizationUrl) return { authorization_url: mandate.authorizationUrl };
     if (!['NOT_STARTED', 'FAILED', 'EXPIRED', 'CANCELLED'].includes(mandate.status)) throw new AppError('INVALID_STATE');
     const [offer, account, customer] = await Promise.all([
