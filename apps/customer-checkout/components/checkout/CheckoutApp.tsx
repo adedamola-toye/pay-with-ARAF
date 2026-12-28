@@ -11,7 +11,7 @@ import { SandboxTools } from './SandboxTools';
 import { StepRouter } from './StepRouter';
 import { ErrorNotice, MerchantLink, SecurityNote } from './ui';
 import { CancelApplication } from './steps/Cancel';
-import { initEmbed, isEmbedded, post } from '@/lib/embed';
+import { announceLoading, initEmbed, isEmbedded, post } from '@/lib/embed';
 import { DearDailyJourney } from './DearDailyJourney';
 
 export type ReturnAction =
@@ -211,7 +211,10 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
     };
   }, [refresh]);
 
-  // Embedded in a merchant page: learn the (approved) parent origin, then report status only.
+  // Embedded in a merchant page: say we're alive at once, learn the (approved) parent origin, then report status only.
+  useEffect(() => {
+    if (embedded) announceLoading();
+  }, [embedded]);
   const [parentKnown, setParentKnown] = useState(0);
   useEffect(() => {
     if (!embedded || !summary) return;
