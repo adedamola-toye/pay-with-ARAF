@@ -436,6 +436,11 @@ function LoadingScreen({ summary }: { summary: Summary | null }) {
 }
 
 function UnavailableScreen({ summary, phase, sessionId, embedded, onRetry }: { summary: Summary | null; phase: Phase; sessionId: string; embedded: boolean; onRetry: () => void }) {
+  // This screen is a final answer the shopper can act on (or close), so tell the merchant's panel it has loaded:
+  // otherwise the store gives up after its timeout and swaps the panel for a full-page checkout.
+  useEffect(() => {
+    if (embedded) post('araf:ready');
+  }, [embedded]);
   const superseded = summary?.superseded_by;
   const notFound = phase.kind === 'error' && errorCode(phase.error) === 'NOT_FOUND';
   const code = phase.kind === 'error' ? errorCode(phase.error) : undefined;
