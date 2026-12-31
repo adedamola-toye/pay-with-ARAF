@@ -546,7 +546,8 @@ export class PartnersService implements OnModuleInit {
       await tx.sandboxMessage.create({ data: { channel: 'EMAIL', destination: input.email.toLowerCase(), body: `You have been invited to Pay with ARAF.\n\nAccept your invitation: ${link}` } });
     }
     await this.audit.record(actor, { action: 'user.invited', resourceType: 'USER_INVITATION', partnerId: input.partnerId, after: { email: input.email, roles: input.roleCodes } }, tx);
-    return { invitation_link: this.config.isSandbox ? link : undefined };
+    // The link is a credential: only hand it back to the inviter on a developer's machine or in tests.
+    return { invitation_link: this.config.isSandbox && this.config.publishedDemoCredentialsAllowed ? link : undefined };
   }
 
   async requestProduction(partnerId: string, comment: string, actor: Actor) {

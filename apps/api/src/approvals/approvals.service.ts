@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
+import { CONFIG, type AppConfig } from '../config';
 import type { PermissionCode } from '@araf/types';
 import type { ApprovalRequest } from '@araf/database';
 import { AppError } from '../common/errors';
@@ -83,6 +84,7 @@ export class ApprovalsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly refs: ReferenceService,
+    @Inject(CONFIG) private readonly config: AppConfig,
   ) {}
 
   register(type: ApprovalType, handler: ApprovalHandler) {
@@ -111,9 +113,9 @@ export class ApprovalsService {
       },
     });
     await this.audit.record(maker, { action: 'approval.requested', resourceType: input.resourceType, resourceId: input.resourceId, partnerId: input.partnerId, after: { type: input.type, reference }, reason: input.comment }, tx);
-    // PROPOSED change to D-039, pending management approval: granting the Super Admin role always needs a second
-    // person, so one compromised Super Admin cannot create more of them alone.
-    const grantsSuperAdmin = input.type === 'ROLE_ASSIGNMENT' && Array.isArray(input.payload.roles) && (input.payload.roles as unknown[]).includes('SUPER_ADMIN');
+    // PROPOSED change to D-039, NOT approved: off unless SUPER_ADMIN_GRANT_REQUIRES_SECOND_APPROVER=true. When on,
+    // granting the Super Admin role always needs a second person, so one compromised Super Admin cannot create more.
+    const grantsSuperAdmin = this.config.SUPER_ADMIN_GRANT_REQUIRES_SECOND_APPROVER && input.type === 'ROLE_ASSIGNMENT' && Array.isArray(input.payload.roles) && (input.payload.roles as unknown[]).includes('SUPER_ADMIN');
     if (SUPER_ADMIN_DIRECT_TYPES.has(input.type) && isSuperAdmin(maker) && !grantsSuperAdmin) return this.approveDirectly(tx, req, maker);
     return req;
   }

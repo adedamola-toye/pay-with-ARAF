@@ -208,6 +208,7 @@ export class AdminController {
   @HttpCode(200)
   @Staff('partner.suspend')
   reactivate(@Param('id') id: string, @Body() body: unknown, @Ctx() req: AuthedRequest) {
+    requireRecentMfa(req);
     return this.partners.requestReactivation(id, comment.parse(body).comment, req.actor);
   }
 

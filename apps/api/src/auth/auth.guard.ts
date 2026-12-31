@@ -166,6 +166,13 @@ export class AuthGuard implements CanActivate {
       await this.endSession(session.id, 'STAFF_DOMAIN_NOT_ALLOWED', req, user.id, user.email);
       throw new AppError('UNAUTHENTICATED');
     }
+    // Which credential opened a session is not stored on the session, so the check below (the account's CURRENT
+    // authenticator) cannot prove how an older session was opened. The cutoff does not depend on that: every
+    // admin and partner portal session created before PORTAL_SESSIONS_VALID_AFTER ends, however it was opened.
+    if (this.config.portalSessionsValidAfter && session.createdAt.getTime() < this.config.portalSessionsValidAfter.getTime()) {
+      await this.endSession(session.id, 'SESSION_PREDATES_CUTOFF', req, user.id, user.email);
+      throw new AppError('UNAUTHENTICATED');
+    }
     if (session.mfaVerified && !this.config.publishedDemoCredentialsAllowed && (await this.hasPublishedAuthenticator(user.id, user.email))) {
       await this.endSession(session.id, 'PUBLISHED_AUTHENTICATOR', req, user.id, user.email);
       throw new AppError('MFA_RESET_REQUIRED');

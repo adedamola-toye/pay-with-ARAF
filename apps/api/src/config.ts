@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isLocalDatabase } from '@araf/database';
 
 const appEnvs = ['local', 'test', 'sandbox', 'uat', 'staging', 'production'] as const;
 
@@ -127,6 +128,12 @@ const schema = z.object({
   ALLOW_PUBLISHED_DEMO_CREDENTIALS: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
   /** Staff sign-ins from the demo domain (sandbox.altbank.example) outside local/test. Off unless set to true. */
   ALLOW_SANDBOX_STAFF_DOMAIN: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  // Security incident 31 Dec 2026. PROPOSED change to D-039, off until management approves it: when true, granting
+  // the Super Admin role always waits for a second approver, even when a Super Admin asks.
+  SUPER_ADMIN_GRANT_REQUIRES_SECOND_APPROVER: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  // Admin and partner portal sessions created before this time are ended on their next request (ISO 8601).
+  // Set it to the deployment time to end every session that may have been opened with the published credentials.
+  PORTAL_SESSIONS_VALID_AFTER: z.string().datetime({ offset: true }).optional(),
 });
 
 export type AppConfig = z.infer<typeof schema> & {
@@ -136,6 +143,7 @@ export type AppConfig = z.infer<typeof schema> & {
   staffEmailDomains: string[];
   /** True only in local development and tests: the published demo staff credentials may be used. */
   publishedDemoCredentialsAllowed: boolean;
+  portalSessionsValidAfter: Date | null;
 };
 
 /**
@@ -203,13 +211,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const isSandbox = c.PLATFORM_ENVIRONMENT === 'SANDBOX';
   // The sandbox demo switches the financing journey on (simulators only, checked above).
   const localOrTest = c.APP_ENV === 'local' || c.APP_ENV === 'test';
-  const publishedDemoCredentialsAllowed = localOrTest && c.ALLOW_PUBLISHED_DEMO_CREDENTIALS;
+  // A hosted database (Supabase, Render) always means a shared server, whatever APP_ENV says.
+  const publishedDemoCredentialsAllowed = localOrTest && c.ALLOW_PUBLISHED_DEMO_CREDENTIALS && isLocalDatabase(c.DATABASE_URL);
+  const portalSessionsValidAfter = c.PORTAL_SESSIONS_VALID_AFTER ? new Date(c.PORTAL_SESSIONS_VALID_AFTER) : null;
+  if (portalSessionsValidAfter && portalSessionsValidAfter.getTime() > Date.now() + 5 * 60_000) problems.push('PORTAL_SESSIONS_VALID_AFTER must not be in the future');
   // The demo staff domain only exists for the published demo accounts: refuse it on shared servers unless asked.
   const staffEmailDomains = c.STAFF_EMAIL_DOMAINS.split(',').map((d) => d.trim().toLowerCase()).filter(Boolean)
     .filter((d) => d !== 'sandbox.altbank.example' || publishedDemoCredentialsAllowed || c.ALLOW_SANDBOX_STAFF_DOMAIN);
   if (c.ALLOW_SANDBOX_STAFF_DOMAIN && isProd) problems.push('ALLOW_SANDBOX_STAFF_DOMAIN is not allowed in production');
   if (problems.length) throw new Error(`Unsafe configuration refused: ${problems.join('; ')}`);
-  return { ...c, CUSTOMER_FINANCING_ENABLED: c.CUSTOMER_FINANCING_ENABLED || demoFinancing, API_PORT: apiPort, isSandbox, sandboxToolsEnabled: isSandbox && !isProd, staffEmailDomains, publishedDemoCredentialsAllowed };
+  return { ...c, CUSTOMER_FINANCING_ENABLED: c.CUSTOMER_FINANCING_ENABLED || demoFinancing, API_PORT: apiPort, isSandbox, sandboxToolsEnabled: isSandbox && !isProd, staffEmailDomains, publishedDemoCredentialsAllowed, portalSessionsValidAfter };
 }
 
 export const CONFIG = Symbol('CONFIG');

@@ -11,4 +11,4 @@ export function createPrismaClient(url?: string): PrismaClient {
 
 export const POLICY_CODE = 'RETAIL_ASSET_FINANCING';
 
-export { SANDBOX_STAFF_PASSWORD, SANDBOX_STAFF_DOMAIN, sandboxTotpSecret, isPublishedTotpSecret, demoCredentialsAllowed } from './demo-credentials';
+export { SANDBOX_STAFF_PASSWORD, SANDBOX_STAFF_DOMAIN, sandboxTotpSecret, isPublishedTotpSecret, demoCredentialsAllowed, isLocalDatabase } from './demo-credentials';

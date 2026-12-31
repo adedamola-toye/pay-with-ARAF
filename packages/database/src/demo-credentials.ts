@@ -19,10 +19,26 @@ export function isPublishedTotpSecret(email: string, secret: string): boolean {
   return secret === sandboxTotpSecret(email.toLowerCase()) || secret === sandboxTotpSecret(email);
 }
 
+/** Database hosts that only exist on a developer's machine, in docker compose or in CI. */
+const LOCAL_DATABASE_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', 'postgres', 'db']);
+
+/** True when the connection string points at a database on this machine (or its docker network). */
+export function isLocalDatabase(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    return LOCAL_DATABASE_HOSTS.has(new URL(url).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Whether the published demo credentials may be used: only for APP_ENV local or test, and never when
- * ALLOW_PUBLISHED_DEMO_CREDENTIALS=false (tests use that to check the refusal).
+ * Whether the published demo credentials may be used. All three must hold, so a shared server that was set up
+ * by copying .env.example (which says APP_ENV=local) still refuses them:
+ *  - APP_ENV is local or test;
+ *  - the database is on this machine (never Supabase, Render or any hosted database);
+ *  - ALLOW_PUBLISHED_DEMO_CREDENTIALS is not 'false' (tests use that to check the refusal).
  */
 export function demoCredentialsAllowed(env: Record<string, string | undefined> = process.env): boolean {
-  return (env.APP_ENV === 'local' || env.APP_ENV === 'test') && env.ALLOW_PUBLISHED_DEMO_CREDENTIALS !== 'false';
+  return (env.APP_ENV === 'local' || env.APP_ENV === 'test') && isLocalDatabase(env.DATABASE_URL) && env.ALLOW_PUBLISHED_DEMO_CREDENTIALS !== 'false';
 }

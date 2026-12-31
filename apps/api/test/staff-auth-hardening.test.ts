@@ -86,6 +86,7 @@ beforeAll(async () => {
   // 2. Restart with the shared-server rules.
   process.env.ALLOW_PUBLISHED_DEMO_CREDENTIALS = 'false';
   process.env.ALLOW_SANDBOX_STAFF_DOMAIN = 'true'; // keep the demo domain so the authenticator check itself is exercised
+  process.env.SUPER_ADMIN_GRANT_REQUIRES_SECOND_APPROVER = 'true'; // proposed D-039 change, switched on for its test
   h = await createHarness();
   const tag = Date.now().toString(36);
   realAdmin = await createRealStaff(`real.admin.${tag}@altbank.ng`, ['SUPER_ADMIN']);
@@ -95,6 +96,7 @@ beforeAll(async () => {
 afterAll(async () => {
   delete process.env.ALLOW_PUBLISHED_DEMO_CREDENTIALS;
   delete process.env.ALLOW_SANDBOX_STAFF_DOMAIN;
+  delete process.env.SUPER_ADMIN_GRANT_REQUIRES_SECOND_APPROVER;
   await h?.close();
 });
 
@@ -144,6 +146,61 @@ describe('legitimate staff', () => {
     expect(me.body.email ?? me.body.user?.email).toBe(realAdmin.email);
   });
 
+  it('a newly invited staff member enrols their own authenticator, signs in, and the link cannot be used again', async () => {
+    const crypto = h.app.get(CryptoService);
+    const token = `inv_test_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+    const email = `new.staff.${Date.now().toString(36)}@altbank.ng`;
+    await h.prisma.userInvitation.create({
+      data: { email, fullName: 'New Staff', type: 'STAFF', roleCodes: ['INTERNAL_AUDITOR'], tokenHash: crypto.tokenHash(token), invitedById: realAdmin.id, expiresAt: new Date(Date.now() + 3600_000) },
+    });
+    const accept = await request(h.http).post(`/api/auth/invitations/${token}/accept`).send({ password: REAL_PASSWORD });
+    expect(accept.status, JSON.stringify(accept.body)).toBe(200);
+    const secret = accept.body.totp_secret as string;
+    const { sandboxTotpSecret } = await import('@araf/database');
+    expect(secret).not.toBe(sandboxTotpSecret(email)); // random, not the published formula
+    const activate = await request(h.http).post(`/api/auth/invitations/${token}/activate`).send({ code: totpAt(secret, Date.now()) });
+    expect(activate.status, JSON.stringify(activate.body)).toBe(200);
+    expect((await request(h.http).post(`/api/auth/invitations/${token}/accept`).send({ password: REAL_PASSWORD })).status).toBe(404);
+    const s = await signInReal({ email, secret });
+    expect((await get(s, '/api/auth/admin/me')).status).toBe(200);
+  });
+
+  it('an invitation a staff member created cannot replace an existing account\'s password and authenticator', async () => {
+    const crypto = h.app.get(CryptoService);
+    const victim = await createRealStaff(`pending.${Date.now().toString(36)}@altbank.ng`, ['INTERNAL_AUDITOR']);
+    await h.prisma.user.update({ where: { id: victim.id }, data: { status: 'PENDING_MFA' } });
+    const token = `inv_test_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+    await h.prisma.userInvitation.create({
+      data: { email: victim.email, fullName: 'Victim', type: 'STAFF', roleCodes: ['SUPER_ADMIN'], tokenHash: crypto.tokenHash(token), invitedById: realAdmin.id, expiresAt: new Date(Date.now() + 3600_000) },
+    });
+    const r = await request(h.http).post(`/api/auth/invitations/${token}/accept`).send({ password: 'Attacker-Chosen-2026!x' });
+    expect(r.status).toBe(409);
+    const roles = await h.prisma.userRole.findMany({ where: { userId: victim.id }, include: { role: true } });
+    expect(roles.map((x) => x.role.code)).toEqual(['INTERNAL_AUDITOR']);
+  });
+
+  it('account recovery: a system reset invitation re-enrols an existing account, ends its sessions and keeps its identity', async () => {
+    const crypto = h.app.get(CryptoService);
+    const locked = await createRealStaff(`recover.${Date.now().toString(36)}@altbank.ng`, ['INTERNAL_AUDITOR']);
+    const before = await signInReal(locked);
+    // What the host's reset does: sessions ended, authenticator removed, PENDING_MFA, system invitation (no inviter).
+    await h.prisma.mfaCredential.deleteMany({ where: { userId: locked.id } });
+    await h.prisma.user.update({ where: { id: locked.id }, data: { status: 'PENDING_MFA' } });
+    const token = `inv_test_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+    await h.prisma.userInvitation.create({ data: { email: locked.email, fullName: 'Recover', type: 'STAFF', roleCodes: ['INTERNAL_AUDITOR'], tokenHash: crypto.tokenHash(token), invitedById: null, expiresAt: new Date(Date.now() + 3600_000) } });
+    expect((await get(before, '/api/auth/admin/me')).status).toBe(401); // locked while pending
+    const accept = await request(h.http).post(`/api/auth/invitations/${token}/accept`).send({ password: 'Recovered-Pass-2026!x' });
+    expect(accept.status, JSON.stringify(accept.body)).toBe(200);
+    expect(await h.prisma.session.count({ where: { userId: locked.id, revokedAt: null } })).toBe(0);
+    const activate = await request(h.http).post(`/api/auth/invitations/${token}/activate`).send({ code: totpAt(accept.body.totp_secret, Date.now()) });
+    expect(activate.status).toBe(200);
+    const u = await h.prisma.user.findUniqueOrThrow({ where: { id: locked.id } });
+    expect(u.status).toBe('ACTIVE');
+    expect(u.email).toBe(locked.email); // same account, same id
+    const login = await request(h.http).post('/api/auth/admin/login').send({ email: locked.email, password: 'Recovered-Pass-2026!x' });
+    expect(login.status).toBe(200);
+  });
+
   it('a wrong authenticator code is still refused', async () => {
     const r = await signIn(h, realAdmin.email, REAL_PASSWORD, generateTotpSecret(), 0);
     expect(r.mfa?.status).toBe(401);
@@ -151,7 +208,7 @@ describe('legitimate staff', () => {
 });
 
 describe('roles and invitations', () => {
-  it('granting Super Admin waits for a second person instead of applying at once', async () => {
+  it('with the proposed D-039 switch on, granting Super Admin waits for a second person', async () => {
     const s = await signInReal(realAdmin);
     const r = await post(s, '/api/admin/users/role-requests', { email: `new.sa.${Date.now().toString(36)}@altbank.ng`, full_name: 'New Super Admin', roles: ['SUPER_ADMIN'], reason: 'incident test: needs second approver' });
     expect(r.status, JSON.stringify(r.body)).toBeLessThan(300);

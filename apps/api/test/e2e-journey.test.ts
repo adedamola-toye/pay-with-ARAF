@@ -286,7 +286,9 @@ describe('Pay with ARAF — end-to-end sandbox lifecycle', () => {
     expect(reports.map((r) => r.sequence)).toEqual([1, 2, 3, 4, 5, 6]);
     expect((reports[0].data as Record<string, unknown>).booking_reference).toMatch(/^FIN-SBX-/);
     // The simulated ARAF case history shows each report exactly once.
-    const simCase = await h.prisma.simArafCase.findUniqueOrThrow({ where: { applicationRef: reference }, include: { actions: true } });
+    const simCase = await h.prisma.simArafCase.findUniqueOrThrow({ where: { applicationRef: reference }, include: { actions: { orderBy: { createdAt: 'asc' } } } });
+    // (Read in the order received. Without an ORDER BY, Postgres may return rows in any order, which made this
+    // assertion fail now and then although the reports were delivered in order.)
     const received = simCase.actions.filter((a) => a.action.startsWith('REPORTED:')).map((a) => a.action.slice(9));
     expect(received).toEqual(reports.map((r) => r.type));
     // Visible to Bank staff on the application.

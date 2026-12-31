@@ -50,22 +50,50 @@ const PRIVATE_V4: Array<[string, number]> = [
   ['240.0.0.0', 4],
 ];
 
+/** Expand an IPv6 address (any form, including a trailing dotted IPv4) into its eight 16-bit groups. */
+function ipv6Groups(ip: string): number[] | null {
+  let s = ip.toLowerCase().replace(/^\[|\]$/g, '');
+  const zone = s.indexOf('%');
+  if (zone >= 0) s = s.slice(0, zone);
+  const dotted = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (dotted) {
+    if (isIP(dotted[1]) !== 4) return null;
+    const n = ipv4ToInt(dotted[1]);
+    s = s.slice(0, -dotted[1].length) + `${(n >>> 16).toString(16)}:${(n & 0xffff).toString(16)}`;
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 0) return null;
+  const groups = [...head, ...Array(halves.length === 2 ? missing : 0).fill('0'), ...tail].map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? parseInt(g, 16) : NaN));
+  return groups.length === 8 && groups.every((g) => !Number.isNaN(g)) ? groups : null;
+}
+
+const v4From = (hi: number, lo: number) => `${hi >>> 8}.${hi & 0xff}.${lo >>> 8}.${lo & 0xff}`;
+
 export function isPrivateAddress(ip: string): boolean {
-  const version = isIP(ip);
+  const version = isIP(ip.replace(/^\[|\]$/g, ''));
   if (version === 4) return PRIVATE_V4.some(([b, n]) => inCidr4(ip, b, n));
   if (version === 6) {
-    const lower = ip.toLowerCase();
-    if (lower === '::' || lower === '::1') return true;
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower);
-    if (mapped) return isPrivateAddress(mapped[1]);
-    return (
-      lower.startsWith('fc') ||
-      lower.startsWith('fd') || // unique local
-      /^fe[89ab]/.test(lower) || // link local
-      lower.startsWith('ff') || // multicast
-      lower.startsWith('2001:db8') || // documentation
-      lower.startsWith('64:ff9b') // NAT64
-    );
+    const g = ipv6Groups(ip);
+    if (!g) return true;
+    // ::/96 (unspecified, loopback, IPv4-compatible) and ::ffff:0:0/96 (IPv4-mapped): judge the embedded IPv4.
+    // Node writes [::ffff:127.0.0.1] as [::ffff:7f00:1], so the hex form must be caught too.
+    if (g.slice(0, 5).every((x) => x === 0) && (g[5] === 0 || g[5] === 0xffff)) {
+      if (g[5] === 0 && g[6] === 0) return true; // ::, ::1 and the rest of ::/112
+      return isPrivateAddress(v4From(g[6], g[7]));
+    }
+    if (g[0] === 0x0064 && g[1] === 0xff9b) return true; // NAT64
+    if (g[0] === 0x2002) return true; // 6to4: tunnels to an embedded IPv4, never a webhook host
+    if (g[0] === 0x2001 && g[1] === 0) return true; // Teredo
+    if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // documentation
+    if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // discard
+    if ((g[0] & 0xfe00) === 0xfc00) return true; // unique local fc00::/7
+    if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0) return true; // link-local, site-local
+    if ((g[0] & 0xff00) === 0xff00) return true; // multicast
+    return false;
   }
   return true; // not an IP → treat as unsafe
 }
