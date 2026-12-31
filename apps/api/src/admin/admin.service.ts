@@ -210,6 +210,9 @@ export class AdminService implements OnModuleInit {
     const user = input.user_id ? await this.prisma.user.findFirst({ where: { id: input.user_id, type: 'STAFF' } }) : null;
     if (input.user_id && !user) throw new AppError('NOT_FOUND');
     if (!user && (!input.email || !input.full_name)) throw new AppError('VALIDATION_FAILED');
+    // An invitation must never be a way to replace an existing account's password or authenticator.
+    if (!user && input.email && (await this.prisma.user.findUnique({ where: { email: input.email.toLowerCase() }, select: { id: true } })))
+      throw new AppError('VALIDATION_FAILED', { fields: [{ path: 'email', message: 'This address already has an account. Change its roles instead.' }] });
     // Bank staff accounts are restricted to the Bank's email domains (e.g. @altbank.ng).
     if (!user && input.email && !this.config.staffEmailDomains.some((d) => input.email!.toLowerCase().endsWith(`@${d}`))) throw new AppError('VALIDATION_FAILED', { fields: [{ path: 'email', message: `Bank staff must use an email address at ${this.config.staffEmailDomains.join(' or ')}` }] });
     return this.prisma.$transaction((tx) =>

@@ -33,8 +33,9 @@ export class HealthController {
   @Get('metrics')
   @Public()
   async metrics(@Res() res: Response) {
-    const [outbox, webhooksPending, webhooksDead, unknownPayments, openExceptions, analysisPending] = await Promise.all([
+    const [outbox, outboxParked, webhooksPending, webhooksDead, unknownPayments, openExceptions, analysisPending] = await Promise.all([
       this.prisma.outboxEvent.count({ where: { processedAt: null } }),
+      this.prisma.outboxEvent.count({ where: { lastError: { startsWith: 'DEAD_LETTERED' } } }),
       this.prisma.webhookDelivery.count({ where: { status: { in: ['PENDING', 'RETRYING'] } } }),
       this.prisma.webhookDelivery.count({ where: { status: 'DEAD_LETTERED' } }),
       this.prisma.vendorPaymentInstruction.count({ where: { status: { in: ['UNKNOWN', 'RECONCILIATION_REQUIRED'] } } }),
@@ -43,6 +44,7 @@ export class HealthController {
     ]);
     const lines = [
       ['araf_outbox_backlog', outbox],
+      ['araf_outbox_parked', outboxParked],
       ['araf_webhook_deliveries_pending', webhooksPending],
       ['araf_webhook_deliveries_dead_lettered', webhooksDead],
       ['araf_vendor_payments_unknown', unknownPayments],

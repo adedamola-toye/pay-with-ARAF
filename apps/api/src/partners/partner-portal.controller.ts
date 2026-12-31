@@ -12,7 +12,7 @@ import { AppError } from '../common/errors';
 import { PrismaService } from '../common/prisma.service';
 import { AuditService } from '../common/core.services';
 import { ProvidersService } from '../common/providers.service';
-import { Ctx, PartnerUser, type AuthedRequest } from '../auth/auth.guard';
+import { Ctx, PartnerUser, type AuthedRequest, requireRecentMfa } from '../auth/auth.guard';
 import { PartnersService } from './partners.service';
 import { CheckoutService } from '../checkout/checkout.service';
 import { OperationsService } from '../operations/operations.service';
@@ -356,6 +356,7 @@ export class PartnerPortalController {
   @Post('team/invitations')
   @PartnerUser('p.team.manage')
   invite(@Body() body: unknown, @Ctx() req: AuthedRequest) {
+    requireRecentMfa(req);
     return this.partners.inviteTeamMember(this.pid(req), body, req.actor);
   }
 

@@ -3,6 +3,7 @@ import { CanActivate, ExecutionContext, Inject, Injectable, SetMetadata, createP
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import { apiKeyEnvironment, isWellFormedApiKey, safeEqual, verifyApiKey } from '@araf/security';
+import { isPublishedTotpSecret } from '@araf/database';
 import type { ApiScope, PermissionCode } from '@araf/types';
 import { CONFIG, type AppConfig } from '../config';
 import { AppError } from '../common/errors';
@@ -47,6 +48,17 @@ export interface PortalContext {
   roles: string[];
   permissions: Set<string>;
   mfaVerified: boolean;
+  /** When this session's second step was completed (null before it is). */
+  mfaVerifiedAt: Date | null;
+}
+
+/** Sensitive staff actions need a sign-in completed within this window (step-up authentication). */
+export const STEP_UP_WINDOW_MS = 15 * 60_000;
+
+/** Throws MFA_STEP_UP_REQUIRED unless the session's second step was completed within STEP_UP_WINDOW_MS. */
+export function requireRecentMfa(req: AuthedRequest) {
+  const at = req.portal?.mfaVerifiedAt;
+  if (!at || Date.now() - at.getTime() > STEP_UP_WINDOW_MS) throw new AppError('MFA_STEP_UP_REQUIRED');
 }
 
 export interface ApiContext {
@@ -116,6 +128,23 @@ export class AuthGuard implements CanActivate {
     }
   }
 
+  /** True when the user's enrolled authenticator is the public demo one, which anyone can compute. */
+  private async hasPublishedAuthenticator(userId: string, email: string): Promise<boolean> {
+    const creds = await this.prisma.mfaCredential.findMany({ where: { userId, verifiedAt: { not: null } }, select: { secretEncrypted: true } });
+    return creds.some((c) => {
+      try {
+        return isPublishedTotpSecret(email, this.crypto.decrypt(c.secretEncrypted, `mfa:${userId}`));
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  private async endSession(sessionId: string, reason: string, req: AuthedRequest, userId: string, email: string) {
+    await this.prisma.session.update({ where: { id: sessionId }, data: { revokedAt: new Date(), revokedReason: reason } });
+    await this.audit.record({ ...req.actor, id: userId, label: email }, { action: 'auth.session_revoked', resourceType: 'USER', resourceId: userId, outcome: 'DENIED', reason });
+  }
+
   private async portal(req: AuthedRequest, spec: Extract<AuthSpec, { kind: 'portal' }>): Promise<boolean> {
     const token = req.cookies?.[SESSION_COOKIES[spec.portal]];
     if (!token || typeof token !== 'string') throw new AppError('UNAUTHENTICATED');
@@ -131,6 +160,16 @@ export class AuthGuard implements CanActivate {
     }
     const user = session.user;
     if (user.status !== 'ACTIVE') throw new AppError('UNAUTHENTICATED');
+    // Sessions opened with credentials that must no longer be trusted end here, on every request, so that a
+    // deploy also closes sessions that were already open (no database change needed).
+    if (spec.portal === 'ADMIN' && !this.config.staffEmailDomains.some((d) => user.email.toLowerCase().endsWith(`@${d}`))) {
+      await this.endSession(session.id, 'STAFF_DOMAIN_NOT_ALLOWED', req, user.id, user.email);
+      throw new AppError('UNAUTHENTICATED');
+    }
+    if (session.mfaVerified && !this.config.publishedDemoCredentialsAllowed && (await this.hasPublishedAuthenticator(user.id, user.email))) {
+      await this.endSession(session.id, 'PUBLISHED_AUTHENTICATOR', req, user.id, user.email);
+      throw new AppError('MFA_RESET_REQUIRED');
+    }
     if (spec.portal === 'PARTNER' && (user.type !== 'PARTNER' || !user.partnerId)) throw new AppError('FORBIDDEN');
     if (spec.portal === 'ADMIN' && user.type !== 'STAFF') throw new AppError('FORBIDDEN');
     if (!session.mfaVerified && !spec.allowWithoutMfa) throw new AppError('MFA_REQUIRED');
@@ -154,6 +193,8 @@ export class AuthGuard implements CanActivate {
       roles: activeRoles.map((r) => r.role.code),
       permissions,
       mfaVerified: session.mfaVerified,
+      // A session is replaced when its second step completes, so its creation time is when MFA was last done.
+      mfaVerifiedAt: session.mfaVerified ? session.createdAt : null,
     };
     req.actor = {
       type: spec.portal === 'ADMIN' ? 'STAFF' : 'PARTNER_USER',

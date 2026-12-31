@@ -120,6 +120,13 @@ const schema = z.object({
   SANDBOX_DEMO_FINANCING: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   /** How long the demo officer waits before each staff step, so the customer can watch the stages change. */
   SANDBOX_DEMO_STEP_DELAY_MS: z.coerce.number().int().min(0).max(600_000).default(15_000),
+  /**
+   * The demo staff password and authenticator formula are PUBLISHED in the repository. They are honoured only
+   * for APP_ENV local or test; set this to false to refuse them there too (used by the security tests).
+   */
+  ALLOW_PUBLISHED_DEMO_CREDENTIALS: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
+  /** Staff sign-ins from the demo domain (sandbox.altbank.example) outside local/test. Off unless set to true. */
+  ALLOW_SANDBOX_STAFF_DOMAIN: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
 });
 
 export type AppConfig = z.infer<typeof schema> & {
@@ -127,6 +134,8 @@ export type AppConfig = z.infer<typeof schema> & {
   isSandbox: boolean;
   sandboxToolsEnabled: boolean;
   staffEmailDomains: string[];
+  /** True only in local development and tests: the published demo staff credentials may be used. */
+  publishedDemoCredentialsAllowed: boolean;
 };
 
 /**
@@ -193,7 +202,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (problems.length) throw new Error(`Unsafe configuration refused: ${problems.join('; ')}`);
   const isSandbox = c.PLATFORM_ENVIRONMENT === 'SANDBOX';
   // The sandbox demo switches the financing journey on (simulators only, checked above).
-  return { ...c, CUSTOMER_FINANCING_ENABLED: c.CUSTOMER_FINANCING_ENABLED || demoFinancing, API_PORT: apiPort, isSandbox, sandboxToolsEnabled: isSandbox && !isProd, staffEmailDomains: c.STAFF_EMAIL_DOMAINS.split(',').map((d) => d.trim().toLowerCase()).filter(Boolean) };
+  const localOrTest = c.APP_ENV === 'local' || c.APP_ENV === 'test';
+  const publishedDemoCredentialsAllowed = localOrTest && c.ALLOW_PUBLISHED_DEMO_CREDENTIALS;
+  // The demo staff domain only exists for the published demo accounts: refuse it on shared servers unless asked.
+  const staffEmailDomains = c.STAFF_EMAIL_DOMAINS.split(',').map((d) => d.trim().toLowerCase()).filter(Boolean)
+    .filter((d) => d !== 'sandbox.altbank.example' || publishedDemoCredentialsAllowed || c.ALLOW_SANDBOX_STAFF_DOMAIN);
+  if (c.ALLOW_SANDBOX_STAFF_DOMAIN && isProd) problems.push('ALLOW_SANDBOX_STAFF_DOMAIN is not allowed in production');
+  if (problems.length) throw new Error(`Unsafe configuration refused: ${problems.join('; ')}`);
+  return { ...c, CUSTOMER_FINANCING_ENABLED: c.CUSTOMER_FINANCING_ENABLED || demoFinancing, API_PORT: apiPort, isSandbox, sandboxToolsEnabled: isSandbox && !isProd, staffEmailDomains, publishedDemoCredentialsAllowed };
 }
 
 export const CONFIG = Symbol('CONFIG');

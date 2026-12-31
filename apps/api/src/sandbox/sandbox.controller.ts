@@ -44,7 +44,7 @@ export class SandboxController {
   }
 
   @Get('inbox')
-  @Staff()
+  @Staff('user.manage')
   async staffInbox(@Query('destination') destination?: string) {
     this.guard();
     const rows = await this.prisma.sandboxMessage.findMany({ where: { destination: destination || undefined }, orderBy: { createdAt: 'desc' }, take: 100 });

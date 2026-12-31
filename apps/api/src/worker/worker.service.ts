@@ -18,6 +18,14 @@ import { DemoOfficerService } from '../sandbox/demo-officer.service';
  * are idempotent; rows are claimed with SELECT … FOR UPDATE SKIP LOCKED so several worker
  * replicas can run concurrently.
  */
+/**
+ * A notification that still fails this long after it was queued is parked (see processOutbox). Time-based, not
+ * a count of tries: attempts also go up when a worker restarts mid-job (every deploy), and with the back-off the
+ * first five tries span barely a minute.
+ */
+export const NOTIFICATION_RETRY_WINDOW_MS = 6 * 3600_000;
+export const DEAD_LETTERED = 'DEAD_LETTERED';
+
 @Injectable()
 export class WorkerService {
   private readonly logger = new Logger('Worker');
@@ -52,9 +60,18 @@ export class WorkerService {
         await this.handle(ev.type, ev.payload as Record<string, unknown>);
         await this.prisma.outboxEvent.update({ where: { id: ev.id }, data: { processedAt: new Date(), lastError: null } });
       } catch (e) {
+        const message = (e as Error).message;
+        // Emails and SMS are not retried forever: a message that keeps failing could otherwise be re-sent every
+        // 15 minutes indefinitely. After the retry window it is parked (marked processed, reason kept) for a person.
+        // Other event types (ARAF submission, state changes) keep retrying: they have their own reconciliation.
+        if (ev.type === 'notification.send' && Date.now() - ev.createdAt.getTime() > NOTIFICATION_RETRY_WINDOW_MS) {
+          await this.prisma.outboxEvent.update({ where: { id: ev.id }, data: { processedAt: new Date(), lastError: `${DEAD_LETTERED} after ${ev.attempts} attempts: ${message}`.slice(0, 500) } });
+          this.logger.error(`outbox ${ev.type} parked after ${ev.attempts} attempts: ${message}`);
+          continue;
+        }
         const backoff = Math.min(15 * 60_000, 2_000 * 2 ** ev.attempts);
-        await this.prisma.outboxEvent.update({ where: { id: ev.id }, data: { lastError: (e as Error).message.slice(0, 500), availableAt: new Date(Date.now() + backoff) } });
-        this.logger.warn(`outbox ${ev.type} failed (attempt ${ev.attempts}): ${(e as Error).message}`);
+        await this.prisma.outboxEvent.update({ where: { id: ev.id }, data: { lastError: message.slice(0, 500), availableAt: new Date(Date.now() + backoff) } });
+        this.logger.warn(`outbox ${ev.type} failed (attempt ${ev.attempts}): ${message}`);
       }
     }
     return claimed.length;
