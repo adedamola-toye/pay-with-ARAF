@@ -52,6 +52,20 @@ export function initEmbed(approvedOrigins: string[], onParent?: () => void) {
   return () => window.removeEventListener('message', onMessage);
 }
 
+/**
+ * Sent once, as soon as the checkout script runs inside a frame and before anything is fetched: lets the merchant's
+ * panel tell a checkout that is merely slow (server waking up) from one the browser refused to show (blank panel).
+ * Carries no data, so it is safe to send before the parent origin is known.
+ */
+export function announceLoading() {
+  if (!isEmbedded()) return;
+  try {
+    window.parent.postMessage({ source: 'araf-checkout', version: 1, type: 'araf:loading' }, '*');
+  } catch {
+    /* ignore */
+  }
+}
+
 export function post(type: string, data: Record<string, unknown> = {}) {
   if (!isEmbedded()) return;
   if (!parent) {

@@ -11,6 +11,7 @@ import { PrismaService } from '../common/prisma.service';
 import { AuditService, RateLimitService } from '../common/core.services';
 import { ProvidersService } from '../common/providers.service';
 import { Ctx, Public, PortalSession, SESSION_COOKIES, type AuthedRequest, type PortalName } from './auth.guard';
+import { SANDBOX_STAFF_PASSWORD, isPublishedTotpSecret } from '@araf/database';
 
 const loginSchema = z.object({ email: z.string().email().max(254), password: z.string().min(1).max(256) }).strict();
 const codeSchema = z.object({ code: z.string().regex(/^\d{6}$/) }).strict();
@@ -18,6 +19,10 @@ const acceptSchema = z.object({ password: z.string().min(12).max(128) }).strict(
 
 const SESSION_ABSOLUTE_MS = 8 * 3600_000;
 const LOCK_THRESHOLD = 5;
+/** At most this many signed-in sessions per user and portal; older ones end when a new one starts. */
+const MAX_ACTIVE_SESSIONS = 5;
+/** At most this many sign-in code emails per staff account per hour; beyond it no email is sent. */
+const ADMIN_OTP_EMAILS_PER_HOUR = 6;
 const LOCK_MS = 15 * 60_000;
 
 // Admin sign-in second factor: a 6-digit code emailed to the staff address.
@@ -58,9 +63,35 @@ export class AuthService {
         expiresAt: new Date(Date.now() + SESSION_ABSOLUTE_MS),
       },
     });
+    if (mfaVerified) await this.limitActiveSessions(userId, portal, session.id, req);
     res.cookie(SESSION_COOKIES[portal], token, this.cookieOptions());
     res.cookie(csrfCookieName(portal), csrf, this.cookieOptions(false));
     return { session, csrf };
+  }
+
+  /** Ends the oldest signed-in sessions beyond MAX_ACTIVE_SESSIONS and records it (unusual concurrency). */
+  private async limitActiveSessions(userId: string, portal: PortalName, keepId: string, req: AuthedRequest) {
+    const open = await this.prisma.session.findMany({
+      where: { userId, portal, mfaVerified: true, revokedAt: null, expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true },
+    });
+    const extra = open.filter((o) => o.id !== keepId).slice(MAX_ACTIVE_SESSIONS - 1).map((o) => o.id);
+    if (!extra.length) return;
+    await this.prisma.session.updateMany({ where: { id: { in: extra } }, data: { revokedAt: new Date(), revokedReason: 'TOO_MANY_SESSIONS' } });
+    await this.audit.record({ ...req.actor, id: userId }, { action: 'auth.sessions_limited', resourceType: 'USER', resourceId: userId, outcome: 'DENIED', after: { ended: extra.length, open: open.length } });
+  }
+
+  /** True when the user's enrolled authenticator is the public demo one (anyone can compute its codes). */
+  private async hasPublishedAuthenticator(userId: string, email: string) {
+    const creds = await this.prisma.mfaCredential.findMany({ where: { userId, verifiedAt: { not: null } }, select: { secretEncrypted: true } });
+    return creds.some((c) => {
+      try {
+        return isPublishedTotpSecret(email, this.crypto.decrypt(c.secretEncrypted, `mfa:${userId}`));
+      } catch {
+        return false;
+      }
+    });
   }
 
   async login(portal: PortalName, body: unknown, req: AuthedRequest, res: Response) {
@@ -92,6 +123,15 @@ export class AuthService {
     }
     const mfa = await this.prisma.mfaCredential.findFirst({ where: { userId: user.id, verifiedAt: { not: null } } });
     if (!mfa) throw new AppError('MFA_REQUIRED', undefined, 'MFA enrolment is required. Use your invitation link to enrol.');
+    // The demo password and authenticator formula are public: outside local/test an account still using either
+    // cannot sign in (and no code is emailed) until it is set up again by invitation.
+    if (!this.config.publishedDemoCredentialsAllowed) {
+      const reason = password === SANDBOX_STAFF_PASSWORD ? 'PUBLISHED_PASSWORD' : (await this.hasPublishedAuthenticator(user.id, user.email)) ? 'PUBLISHED_AUTHENTICATOR' : null;
+      if (reason) {
+        await this.audit.record({ ...req.actor, id: user.id, label: user.email }, { action: 'auth.login', resourceType: 'USER', resourceId: user.id, outcome: 'DENIED', reason });
+        throw new AppError('MFA_RESET_REQUIRED');
+      }
+    }
     const { session } = await this.issueSession(res, portal, user.id, false, req);
     await this.audit.record({ ...req.actor, id: user.id, label: user.email }, { action: 'auth.password_verified', resourceType: 'USER', resourceId: user.id });
     if (portal === 'ADMIN') {
@@ -113,6 +153,15 @@ export class AuthService {
    * A failed delivery is non-fatal at login (an enrolled authenticator still works); resend is strict.
    */
   private async issueAdminLoginOtp(userId: string, email: string, sessionId: string, req: AuthedRequest, strict = false) {
+    // Cap the emails per account so repeated sign-ins cannot flood a mailbox. Beyond the cap the user can still
+    // finish with their authenticator app.
+    try {
+      await this.rateLimit.hit(`mfa-email:${userId}`, ADMIN_OTP_EMAILS_PER_HOUR, 3600, false);
+    } catch {
+      await this.audit.record({ ...req.actor, id: userId, label: email }, { action: 'auth.mfa_code_sent', resourceType: 'USER', resourceId: userId, outcome: 'DENIED', reason: 'EMAIL_LIMIT' });
+      if (strict) throw new AppError('RATE_LIMITED');
+      return { id: '', sentTo: maskEmail(email), delivered: false };
+    }
     const id = crypto.randomUUID();
     const code = generateNumericOtp(6);
     const destinationMasked = maskEmail(email);
@@ -202,7 +251,12 @@ export class AuthService {
     if (!method) {
       const cred = await this.prisma.mfaCredential.findFirst({ where: { userId: ctx.userId, verifiedAt: { not: null } } });
       if (!cred) throw new AppError('MFA_REQUIRED');
-      const step = verifyTotp(this.crypto.decrypt(cred.secretEncrypted, `mfa:${ctx.userId}`), code);
+      const secret = this.crypto.decrypt(cred.secretEncrypted, `mfa:${ctx.userId}`);
+      if (!this.config.publishedDemoCredentialsAllowed && isPublishedTotpSecret(ctx.email, secret)) {
+        await this.audit.record(req.actor, { action: 'auth.mfa', resourceType: 'USER', resourceId: ctx.userId, outcome: 'DENIED', reason: 'PUBLISHED_AUTHENTICATOR' });
+        throw new AppError('MFA_RESET_REQUIRED');
+      }
+      const step = verifyTotp(secret, code);
       // Reject codes from the same or an earlier time-step (replay protection).
       if (step === null || (cred.lastUsedStep !== null && BigInt(step) <= cred.lastUsedStep)) {
         await this.audit.record(req.actor, { action: 'auth.mfa', resourceType: 'USER', resourceId: ctx.userId, outcome: 'FAILURE' });
@@ -327,6 +381,10 @@ export class AuthService {
     const user = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.user.findUnique({ where: { email: inv.email } });
       if (existing && existing.status !== 'PENDING_MFA') throw new AppError('CONFLICT');
+      // An existing account's password and authenticator may only be replaced by a system reset invitation
+      // (the seed's, which has no inviting user), never by one a staff member created.
+      if (existing && inv.invitedById) throw new AppError('CONFLICT');
+      if (existing) await tx.session.updateMany({ where: { userId: existing.id, revokedAt: null }, data: { revokedAt: new Date(), revokedReason: 'ACCOUNT_RESET' } });
       const u = existing
         ? await tx.user.update({ where: { id: existing.id }, data: { passwordHash: await hashPassword(password) } })
         : await tx.user.create({
@@ -356,6 +414,8 @@ export class AuthService {
       this.prisma.mfaCredential.update({ where: { id: cred.id }, data: { verifiedAt: new Date(), lastUsedStep: BigInt(step) } }),
       this.prisma.user.update({ where: { id: user.id }, data: { status: 'ACTIVE' } }),
       this.prisma.userInvitation.update({ where: { id: inv.id }, data: { acceptedAt: new Date() } }),
+      // Any other unused link for this address stops working once the account is active.
+      this.prisma.userInvitation.updateMany({ where: { email: inv.email, id: { not: inv.id }, acceptedAt: null, revokedAt: null }, data: { revokedAt: new Date() } }),
     ]);
     await this.audit.record({ ...req.actor, id: user.id, label: user.email }, { action: 'user.mfa_enrolled', resourceType: 'USER', resourceId: user.id, partnerId: user.partnerId });
     return { activated: true, portal: user.type === 'STAFF' ? 'ADMIN' : 'PARTNER' };

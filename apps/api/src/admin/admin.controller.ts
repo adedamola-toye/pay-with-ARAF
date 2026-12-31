@@ -5,7 +5,7 @@ import type { Response } from 'express';
 import { z } from 'zod';
 import { AppError } from '../common/errors';
 import { AuditService } from '../common/core.services';
-import { Ctx, Staff, type AuthedRequest } from '../auth/auth.guard';
+import { Ctx, Staff, requireRecentMfa, type AuthedRequest } from '../auth/auth.guard';
 import { ApprovalsService } from '../approvals/approvals.service';
 import { PartnersService } from '../partners/partners.service';
 import { BusinessChecksService } from '../partners/business-checks.service';
@@ -208,6 +208,7 @@ export class AdminController {
   @HttpCode(200)
   @Staff('partner.suspend')
   reactivate(@Param('id') id: string, @Body() body: unknown, @Ctx() req: AuthedRequest) {
+    requireRecentMfa(req);
     return this.partners.requestReactivation(id, comment.parse(body).comment, req.actor);
   }
 
@@ -225,6 +226,8 @@ export class AdminController {
   async decide(@Param('id') id: string, @Body() body: unknown, @Ctx() req: AuthedRequest) {
     const input = z.object({ decision: z.enum(['APPROVE', 'REJECT', 'REQUEST_INFO']), comment: z.string().min(3).max(1000) }).strict().parse(body);
     const approval = await this.approvals.list({ status: 'PENDING' }, req.actor).then((l) => l.find((a) => a.id === id));
+    // Approving a role change is as sensitive as proposing one: it needs a recent sign-in.
+    if (approval?.type === 'ROLE_ASSIGNMENT') requireRecentMfa(req);
     if (approval?.type === 'PARTNER_APPROVAL') return this.partners.decideOnboarding(id, input.decision, input.comment, req.actor);
     if (input.decision === 'REQUEST_INFO') throw new AppError('VALIDATION_FAILED');
     return this.approvals.decide(id, input.decision, input.comment, req.actor);
@@ -478,6 +481,7 @@ export class AdminController {
   @Post('users/role-requests')
   @Staff('user.manage')
   proposeRoles(@Body() body: unknown, @Ctx() req: AuthedRequest) {
+    requireRecentMfa(req);
     return this.admin.proposeRoles(body, req.actor);
   }
 
@@ -485,6 +489,7 @@ export class AdminController {
   @HttpCode(200)
   @Staff('user.manage')
   userStatus(@Param('id') id: string, @Body() body: unknown, @Ctx() req: AuthedRequest) {
+    requireRecentMfa(req);
     const input = z.object({ status: z.enum(['ACTIVE', 'SUSPENDED']), reason: z.string().min(3).max(500) }).strict().parse(body);
     return this.admin.setStaffStatus(id, input.status, input.reason, req.actor);
   }

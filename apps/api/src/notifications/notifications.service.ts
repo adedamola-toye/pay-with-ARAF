@@ -67,6 +67,8 @@ export class NotificationsService {
         this.logger.warn(`notification failed: ${(e as Error).message}`);
       }
     }
+    // Once a message has gone out, failing to write its history must not fail the job: the outbox would retry and
+    // send the same email again (an invitation was re-sent all night this way). Log it and move on.
     await this.prisma.notification.create({
       data: {
         environment: req.environment,
@@ -83,6 +85,9 @@ export class NotificationsService {
         providerRef,
         sentAt: status === 'SENT' ? new Date() : null,
       },
+    }).catch((e: Error) => {
+      if (status !== 'SENT') throw e;
+      this.logger.error(`notification ${req.templateCode} sent but its history could not be saved: ${e.message}`);
     });
   }
 }

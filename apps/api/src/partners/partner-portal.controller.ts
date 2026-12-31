@@ -12,7 +12,7 @@ import { AppError } from '../common/errors';
 import { PrismaService } from '../common/prisma.service';
 import { AuditService } from '../common/core.services';
 import { ProvidersService } from '../common/providers.service';
-import { Ctx, PartnerUser, type AuthedRequest } from '../auth/auth.guard';
+import { Ctx, PartnerUser, type AuthedRequest, requireRecentMfa } from '../auth/auth.guard';
 import { PartnersService } from './partners.service';
 import { CheckoutService } from '../checkout/checkout.service';
 import { OperationsService } from '../operations/operations.service';
@@ -235,6 +235,7 @@ export class PartnerPortalController {
   @Post('credentials')
   @PartnerUser('p.integration.manage')
   createCredential(@Body() body: unknown, @Ctx() req: AuthedRequest) {
+    requireRecentMfa(req); // API keys and webhook secrets: recent sign-in required
     return this.partners.createCredential(this.pid(req), body, req.actor);
   }
 
@@ -249,12 +250,14 @@ export class PartnerPortalController {
   @HttpCode(200)
   @PartnerUser('p.integration.manage')
   rotate(@Param('id') id: string, @Ctx() req: AuthedRequest) {
+    requireRecentMfa(req); // API keys and webhook secrets: recent sign-in required
     return this.partners.rotateCredential(this.pid(req), id, req.actor);
   }
 
   @Post('webhooks')
   @PartnerUser('p.integration.manage')
   createWebhook(@Body() body: unknown, @Ctx() req: AuthedRequest) {
+    requireRecentMfa(req); // API keys and webhook secrets: recent sign-in required
     return this.partners.createWebhookEndpoint(this.pid(req), body, req.actor);
   }
 
@@ -296,6 +299,7 @@ export class PartnerPortalController {
   @HttpCode(200)
   @PartnerUser('p.integration.manage')
   updateWebhook(@Param('id') id: string, @Body() body: unknown, @Ctx() req: AuthedRequest) {
+    requireRecentMfa(req); // API keys and webhook secrets: recent sign-in required
     return this.partners.updateWebhookEndpoint(this.pid(req), id, body, req.actor);
   }
 
@@ -303,6 +307,7 @@ export class PartnerPortalController {
   @HttpCode(200)
   @PartnerUser('p.integration.manage')
   reveal(@Param('id') id: string, @Ctx() req: AuthedRequest) {
+    requireRecentMfa(req); // API keys and webhook secrets: recent sign-in required
     return this.partners.revealWebhookSecret(this.pid(req), id, req.actor);
   }
 
@@ -310,6 +315,7 @@ export class PartnerPortalController {
   @HttpCode(200)
   @PartnerUser('p.integration.manage')
   rotateSecret(@Param('id') id: string, @Ctx() req: AuthedRequest) {
+    requireRecentMfa(req); // API keys and webhook secrets: recent sign-in required
     return this.partners.rotateWebhookSecret(this.pid(req), id, req.actor);
   }
 
@@ -356,6 +362,7 @@ export class PartnerPortalController {
   @Post('team/invitations')
   @PartnerUser('p.team.manage')
   invite(@Body() body: unknown, @Ctx() req: AuthedRequest) {
+    requireRecentMfa(req);
     return this.partners.inviteTeamMember(this.pid(req), body, req.actor);
   }
 

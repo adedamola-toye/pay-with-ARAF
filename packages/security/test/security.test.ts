@@ -134,6 +134,23 @@ describe('SSRF protection', () => {
   );
   it('8.8.8.8 is public', () => expect(isPrivateAddress('8.8.8.8')).toBe(false));
   it.each([
+    '::ffff:7f00:1', // ::ffff:127.0.0.1 as Node's URL parser writes it
+    '::ffff:a9fe:a9fe', // cloud metadata 169.254.169.254, mapped
+    '::ffff:a00:1', // 10.0.0.1, mapped
+    '::7f00:1', // IPv4-compatible loopback
+    '0:0:0:0:0:ffff:127.0.0.1',
+    '2002:7f00:1::', // 6to4 to 127.0.0.1
+    '2001:0:4136:e378::1', // Teredo
+    'fec0::1', // site-local
+    '100::1', // discard
+    'fe80::1%eth0', // link-local with zone
+  ])('IPv6 %s is private', (ip) => expect(isPrivateAddress(ip)).toBe(true));
+  it.each(['2606:4700:4700::1111', '::ffff:808:808'])('IPv6 %s is public', (ip) => expect(isPrivateAddress(ip)).toBe(false));
+  it.each(['https://[::ffff:127.0.0.1]/hook', 'https://[::ffff:a9fe:a9fe]/hook', 'https://[::127.0.0.1]/hook'])(
+    'rejects %s, which Node rewrites to hex form',
+    (u) => expect(() => validateUrlSyntax(u, strict)).toThrow('PRIVATE_ADDRESS'),
+  );
+  it.each([
     ['http://example.com/hook', 'HTTPS_REQUIRED'],
     ['https://user:pw@example.com/hook', 'CREDENTIALS_IN_URL'],
     ['https://localhost/hook', 'PRIVATE_HOSTNAME'],

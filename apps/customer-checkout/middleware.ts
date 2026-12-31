@@ -22,8 +22,10 @@ async function originsFor(sessionId: string): Promise<string[]> {
     // The dedicated lookup works for every checkout; the summary hides everything (including the embed origins)
     // from a request without the customer's cookie, which made signed-in Dear & Daily checkouts unframeable.
     // Older APIs without it (404) fall back to the summary.
-    let r = await fetch(`${API_URL}/api/checkout/sessions/${encodeURIComponent(sessionId)}/embed-origins`, { cache: 'no-store' });
-    if (r.status === 404) r = await fetch(`${API_URL}/api/checkout/sessions/${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
+    // Bounded: a sleeping API must not hold the page. On timeout the page is served unframeable (the merchant's
+    // panel then falls back to opening the checkout as a full page) and the next request tries again.
+    let r = await fetch(`${API_URL}/api/checkout/sessions/${encodeURIComponent(sessionId)}/embed-origins`, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    if (r.status === 404) r = await fetch(`${API_URL}/api/checkout/sessions/${encodeURIComponent(sessionId)}`, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
     if (!r.ok) return [];
     const body = (await r.json()) as { embed_origins?: string[] };
     const origins = (body.embed_origins ?? []).filter((o) => ORIGIN_RE.test(o));

@@ -8,11 +8,12 @@
  */
 import { BANK_ROLES, PARTNER_ROLES, PERMISSIONS, SENSITIVE_PERMISSIONS } from '@araf/types';
 import { PROPOSED_SANDBOX_POLICY } from '@araf/business-rules';
-import { FieldEncryptor, base32Encode, hashPassword, hmacSha256Hex, randomToken, sha256Hex } from '@araf/security';
+import { FieldEncryptor, hashPassword, hmacSha256Hex, randomToken } from '@araf/security';
 import { createPrismaClient, POLICY_CODE } from './index';
+import { SANDBOX_STAFF_DOMAIN, SANDBOX_STAFF_PASSWORD, sandboxTotpSecret, demoCredentialsAllowed } from './demo-credentials';
 
-export const SANDBOX_STAFF_PASSWORD = 'Sandbox-Pass-2026!';
-export const SANDBOX_STAFF_DOMAIN = 'sandbox.altbank.example';
+export { SANDBOX_STAFF_DOMAIN, SANDBOX_STAFF_PASSWORD, sandboxTotpSecret };
+
 
 export const SANDBOX_STAFF: Array<{ email: string; name: string; roles: string[] }> = [
   { email: `superadmin@${SANDBOX_STAFF_DOMAIN}`, name: 'Sade Superadmin', roles: ['SUPER_ADMIN'] },
@@ -44,10 +45,6 @@ export const BANK_ADMINS: Array<{ email: string; name: string; roles: string[] }
   { email: 'paul.toje@altbank.ng', name: 'Paul Toje', roles: ['SUPER_ADMIN'] },
 ];
 
-/** Deterministic sandbox TOTP secret per demo email (sandbox only, documented). */
-export function sandboxTotpSecret(email: string): string {
-  return base32Encode(Buffer.from(sha256Hex(`araf-sandbox-totp:${email}`).slice(0, 40), 'hex'));
-}
 
 const TEMPLATES: Array<{ code: string; channel: string; audience: string; subject: string; body: string }> = [
   { code: 'USER_INVITATION', channel: 'EMAIL', audience: 'PARTNER', subject: 'You have been invited to Pay with ARAF', body: 'Hello {{full_name}},\n\nYou have been invited to the Pay with ARAF {{portal}}.\n\nAccept your invitation: {{link}}\n\nThis link expires in 7 days. If you were not expecting it, ignore this email.' },
@@ -150,9 +147,13 @@ async function main() {
     });
   }
 
-  const passwordHash = await hashPassword(SANDBOX_STAFF_PASSWORD);
   const roles = new Map((await prisma.role.findMany()).map((r) => [r.code, r.id]));
-  for (const s of SANDBOX_STAFF) {
+  // Demo staff share a PUBLISHED password and authenticator formula, so they exist only in local development
+  // and tests. On any shared server (sandbox, UAT, staging) people are invited and enrol their own authenticator.
+  const demoStaff = demoCredentialsAllowed() ? SANDBOX_STAFF : [];
+  if (!demoStaff.length) console.log('Demo staff accounts: not created (published credentials are only allowed for APP_ENV=local or test).');
+  const passwordHash = await hashPassword(SANDBOX_STAFF_PASSWORD);
+  for (const s of demoStaff) {
     const user = await prisma.user.upsert({
       where: { email: s.email },
       update: {},
@@ -174,7 +175,7 @@ async function main() {
   }
   await inviteBankAdmins(prisma, encryptor, roles);
   await prisma.$disconnect();
-  console.log(`Seeded ${SANDBOX_STAFF.length} sandbox staff users, ${roles.size} roles, ${perms.size} permissions, credit policy, ${TEMPLATES.length} templates.`);
+  console.log(`Seeded ${demoStaff.length} sandbox staff users, ${roles.size} roles, ${perms.size} permissions, credit policy, ${TEMPLATES.length} templates.`);
 }
 
 if (require.main === module) {

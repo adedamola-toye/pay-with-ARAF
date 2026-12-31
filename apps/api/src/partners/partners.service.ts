@@ -96,6 +96,9 @@ export const credentialSchema = z
 
 const N = (n: number) => BigInt(n) * 100n;
 
+/** Invitations to one email address in 24 hours before further ones are refused. */
+export const INVITATIONS_PER_ADDRESS_PER_DAY = 3;
+
 @Injectable()
 export class PartnersService implements OnModuleInit {
   constructor(
@@ -507,6 +510,12 @@ export class PartnersService implements OnModuleInit {
   }
 
   async createInvitation(tx: Tx, input: { email: string; fullName: string; type: 'STAFF' | 'PARTNER'; partnerId?: string | null; roleCodes: string[] }, actor: Actor) {
+    const email = input.email.toLowerCase();
+    // At most a few invitations per address per day, so a script or a stuck screen cannot flood a mailbox.
+    const recent = await tx.userInvitation.count({ where: { email, createdAt: { gt: new Date(Date.now() - 24 * 3600_000) } } });
+    if (recent >= INVITATIONS_PER_ADDRESS_PER_DAY) throw new AppError('RATE_LIMITED', undefined, 'Too many invitations to this address today.');
+    // Only the newest link for an address works: earlier unused ones are cancelled.
+    await tx.userInvitation.updateMany({ where: { email, type: input.type, acceptedAt: null, revokedAt: null }, data: { revokedAt: new Date() } });
     const token = randomToken('inv_', 40);
     await tx.userInvitation.create({
       data: {
@@ -531,12 +540,14 @@ export class PartnersService implements OnModuleInit {
       partnerId: input.partnerId ?? null,
       vars: { full_name: input.fullName, link, portal: input.type === 'STAFF' ? 'admin portal' : 'merchant portal' },
     });
-    // Sandbox: keep the link in the message inbox for reviewers; Resend also delivers it when configured.
-    if (this.config.isSandbox) {
+    // Local development and tests only: keep the link in the message inbox. On shared servers a link copied there
+    // could be read by any staff account and used to take over the invited account, so it is never stored.
+    if (this.config.isSandbox && this.config.publishedDemoCredentialsAllowed) {
       await tx.sandboxMessage.create({ data: { channel: 'EMAIL', destination: input.email.toLowerCase(), body: `You have been invited to Pay with ARAF.\n\nAccept your invitation: ${link}` } });
     }
     await this.audit.record(actor, { action: 'user.invited', resourceType: 'USER_INVITATION', partnerId: input.partnerId, after: { email: input.email, roles: input.roleCodes } }, tx);
-    return { invitation_link: this.config.isSandbox ? link : undefined };
+    // The link is a credential: only hand it back to the inviter on a developer's machine or in tests.
+    return { invitation_link: this.config.isSandbox && this.config.publishedDemoCredentialsAllowed ? link : undefined };
   }
 
   async requestProduction(partnerId: string, comment: string, actor: Actor) {
